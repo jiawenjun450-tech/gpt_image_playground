@@ -16,7 +16,7 @@ const rawRelease = (tag: string, extra: Record<string, unknown> = {}) => ({
   tag_name: tag,
   body: `## ${tag}`,
   published_at: '2026-10-08T12:00:00Z',
-  html_url: `https://github.com/CookSleep/gpt_image_playground/releases/tag/${tag}`,
+  html_url: `https://github.com/jiawenjun450-tech/gpt_image_playground/releases/tag/${tag}`,
   ...extra,
 })
 
@@ -56,10 +56,24 @@ describe('parseReleasePage', () => {
       version: '0.8.0',
       body: '## v0.8.0',
       publishedAt: '2026-10-08T12:00:00Z',
-      url: 'https://github.com/CookSleep/gpt_image_playground/releases/tag/v0.8.0',
+      url: 'https://github.com/jiawenjun450-tech/gpt_image_playground/releases/tag/v0.8.0',
     })
     // 非 https 的链接替换为仓库的 Release 页面
-    expect(result.releases[1].url).toBe('https://github.com/CookSleep/gpt_image_playground/releases/tag/v0.7.17')
+    expect(result.releases[1].url).toBe('https://github.com/jiawenjun450-tech/gpt_image_playground/releases/tag/v0.7.17')
+  })
+
+  it('从 Release assets 提取 Windows .exe 安装包直链并在缓存中保留', () => {
+    const parsed = parseReleasePage([
+      rawRelease('v0.9.9', {
+        assets: [
+          { name: 'checksums.txt', browser_download_url: 'https://github.com/jiawenjun450-tech/gpt_image_playground/releases/download/v0.9.9/checksums.txt' },
+          { name: 'GPT Image Playground_0.9.9_x64-setup.exe', browser_download_url: 'https://github.com/jiawenjun450-tech/gpt_image_playground/releases/download/v0.9.9/setup.exe' },
+        ],
+      }),
+    ])
+    expect(parsed.releases[0].downloadUrl).toBe('https://github.com/jiawenjun450-tech/gpt_image_playground/releases/download/v0.9.9/setup.exe')
+    const cache = mergeReleasePage(null, 1, parsed, 1000)
+    expect(parseReleaseCache(JSON.stringify(cache))?.releases[0].downloadUrl).toBe(parsed.releases[0].downloadUrl)
   })
 
   it('不是数组时抛出错误', () => {

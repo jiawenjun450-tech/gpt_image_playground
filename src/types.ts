@@ -404,6 +404,8 @@ export interface TaskRecord {
   isFavorite?: boolean
   /** 所属收藏夹 ID 列表 */
   favoriteCollectionIds?: string[]
+  /** 所属项目 ID，缺省归属默认项目 */
+  projectId?: string
   /** 来源模式：画廊 / Agent */
   sourceMode?: AppMode
   /** Agent 对话 ID */
@@ -422,9 +424,18 @@ export interface TaskRecord {
   agentToolAction?: 'generate' | 'edit' | 'auto' | string
 }
 
+export interface ProjectItem {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+}
+
 export interface FavoriteCollection {
   id: string
   name: string
+  /** 所属项目 ID，缺省归属默认项目 */
+  projectId?: string
   createdAt: number
   updatedAt: number
 }
@@ -480,6 +491,8 @@ export interface AgentRound {
 export interface AgentConversation {
   id: string
   title: string
+  /** 所属项目 ID，缺省归属默认项目 */
+  projectId?: string
   activeRoundId?: string | null
   visitedRoundIds?: string[]
   createdAt: number
@@ -641,8 +654,10 @@ export interface ExportData {
   }
   settings?: Omit<AppSettings, 'customProviders'> & { customProviders?: CustomProviderDefinition[] }
   tasks?: TaskRecord[]
+  projects?: ProjectItem[]
   favoriteCollections?: FavoriteCollection[]
   defaultFavoriteCollectionId?: string | null
+  defaultFavoriteCollectionIdByProject?: Record<string, string | null>
   agentConversations?: AgentConversation[]
   /** imageId → 图片信息 */
   imageFiles?: Record<string, {

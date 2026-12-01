@@ -14,14 +14,22 @@ use base64::Engine;
 use serde_json::{json, Map, Value};
 
 const USAGE: &str = "用法：
-  gpt-image-playground generate <提示词> [--prompt <提示词>]… [--image <图片>]… [--size <尺寸>]
-                                [--aspect-ratio <比例>] [--resolution <档位>]
+  gpt-image-playground generate <提示词> [--prompt <提示词>]… [--image <图片>]… [--project <项目>] [--collection <收藏夹>]…
+                                [--size <尺寸>] [--aspect-ratio <比例>] [--resolution <档位>]
                                 [--quality <质量>] [--complexity auto|low|medium|high] [-n <数量>]
                                 [--format png|jpeg|webp|svg|gif] [--frames <2-16>] [--frame-duration <20-2000>]
                                 [--compression <0-100>] [--moderation auto|low] [--transparent] [--output <目录>] [--json]
-  gpt-image-playground history [<任务 ID>…] [--limit <数量>] [--offset <数量>] [--json]
+  gpt-image-playground history [<任务 ID>…] [--project <项目> | --all-projects] [--collection <收藏夹>]
+                               [--limit <数量>] [--offset <数量>] [--json]
   gpt-image-playground image <图片 ID 或任务 ID> [--output <目录>] [--json]
   gpt-image-playground result delete <任务 ID> <结果序号> [--json]
+  gpt-image-playground project list [--json]               列出全部项目及任务数
+  gpt-image-playground project create <名称> [--id <项目 ID>] [--use] [--json]
+  gpt-image-playground project use <项目 ID 或名称> [--json]
+  gpt-image-playground project rename <项目 ID 或名称> <新名称> [--json]
+  gpt-image-playground project delete <项目 ID 或名称> [--delete-tasks] [--json]
+  gpt-image-playground collection list [--project <项目>] [--json]
+  gpt-image-playground collection create <名称> [--project <项目>] [--json]
   gpt-image-playground settings [--json]                  设置、生图参数、API 配置、自定义服务商与代理
   gpt-image-playground parameters [--profile <配置 ID>] [--model <模型 ID>] [--all]
                                   [--format <格式>] [--with-images] [--json]
@@ -33,10 +41,11 @@ const USAGE: &str = "用法：
   gpt-image-playground provider save <JSON> [--id <服务商 ID>] [--json]
   gpt-image-playground provider delete <服务商 ID> [--json]
 
-  用正在运行的 GPT Image Playground 生图、查看历史记录、查看和修改设置，效果与在应用里操作相同；应用需要保持打开。
+  用正在运行的 GPT Image Playground 生图、按项目和收藏夹归类、查看历史记录、查看和修改设置，效果与在应用里操作相同；应用需要保持打开。
   generate 用应用启用的 API 配置生图，提交后先输出任务 ID，全部任务结束后输出图片文件的路径；给出的参数会保存为应用的参数。
+  --project 指定目标项目（ID 或名称，默认当前项目）；--collection 指定归入的收藏夹（可重复，不存在时在目标项目下自动新建）。
   多个 --prompt 按应用的批量提交方式一起提交。--image 为参考图：本机图片路径或历史记录中的图片 ID，可重复，数量上限按应用当前启用的模型确定；超限时返回错误，不创建任务。
-  质量：auto、low、medium、high、xhigh、max。--output 把结果图片另外复制到该目录。history 给出任务 ID 时只列出这些任务。
+  质量：auto、low、medium、high、xhigh、max。--output 把结果图片另外复制到该目录。history 给出任务 ID 时只列出这些任务，否则默认列出当前项目（可用 --project、--all-projects、--collection 筛选）。
   --aspect-ratio、--resolution 的取值以当前配置为准，不与 --size 同时使用。history 的 outputs 列出真实尺寸和从 1 开始的结果序号。
   result delete 删除一项图片或失败记录，最后一项不能单独删除；删除后请重新查看序号。
   parameters 查询与参数面板一致的当前值、选项和禁用原因；默认查询当前配置，--all 列出全部配置和模型。
@@ -106,7 +115,17 @@ pub fn parse(
     let mut words = Vec::new();
     let mut opts: Vec<(String, Option<OsString>)> = Vec::new();
     let mut json = false;
-    const FLAGS: [&str; 6] = ["--append", "--transparent", "--activate", "--no-activate", "--all", "--with-images"];
+    const FLAGS: [&str; 9] = [
+        "--append",
+        "--transparent",
+        "--activate",
+        "--no-activate",
+        "--all",
+        "--with-images",
+        "--use",
+        "--delete-tasks",
+        "--all-projects",
+    ];
     while let Some(arg) = args.next() {
         let flag = arg.to_string_lossy().into_owned();
         if flag == "--json" {
@@ -124,6 +143,8 @@ pub fn parse(
         ("generate", _) => &[
             "--prompt",
             "--image",
+            "--project",
+            "--collection",
             "--size",
             "--aspect-ratio",
             "--resolution",
@@ -138,7 +159,10 @@ pub fn parse(
             "--transparent",
             "--output",
         ],
-        ("history", _) => &["--limit", "--offset"],
+        ("history", _) => &["--project", "--all-projects", "--collection", "--limit", "--offset"],
+        ("project", Some("create")) => &["--id", "--use"],
+        ("project", Some("delete")) => &["--delete-tasks"],
+        ("collection", Some("list")) | ("collection", Some("create")) => &["--project"],
         ("parameters", _) => &["--profile", "--model", "--all", "--format", "--with-images"],
         ("image", _) => &["--output"],
         ("profile", Some("fetch-models")) => &["--id", "--append"],
@@ -154,6 +178,7 @@ pub fn parse(
     let mut output = None;
     let mut prompts = Vec::new();
     let mut images = Vec::new();
+    let mut collections = Vec::new();
     let int = |flag: &str, v: &str, min: i64, max: i64| {
         v.parse::<i64>()
             .ok()
@@ -168,6 +193,9 @@ pub fn parse(
                 "--append" => a.insert("append".into(), true.into()),
                 "--all" => a.insert("all".into(), true.into()),
                 "--with-images" => a.insert("has_input_images".into(), true.into()),
+                "--use" => a.insert("use".into(), true.into()),
+                "--delete-tasks" => a.insert("delete_tasks".into(), true.into()),
+                "--all-projects" => a.insert("all_projects".into(), true.into()),
                 _ => a.insert("activate".into(), false.into()),
             };
             continue;
@@ -186,6 +214,11 @@ pub fn parse(
                 images.push(reference_image(&value, cwd)?);
                 continue;
             }
+            "--collection" => {
+                collections.push(value);
+                continue;
+            }
+            "--project" => ("project", value.into()),
             "--size" => ("size", value.into()),
             "--aspect-ratio" => ("aspect_ratio", value.into()),
             "--resolution" => ("resolution", value.into()),
@@ -218,6 +251,9 @@ pub fn parse(
             if !images.is_empty() {
                 a.insert("reference_images".into(), images.into());
             }
+            if !collections.is_empty() {
+                a.insert("collections".into(), collections.into());
+            }
             "generate_image"
         }
         "parameters" => {
@@ -227,11 +263,72 @@ pub fn parse(
             "get_parameters"
         }
         "history" => {
+            if a.contains_key("all_projects") && a.contains_key("project") {
+                return Err("--all-projects 不与 --project 同时使用".into());
+            }
             let ids: Vec<String> = words.by_ref().collect();
             if !ids.is_empty() {
                 a.insert("task_ids".into(), ids.into());
             }
+            if !collections.is_empty() {
+                a.insert("collections".into(), collections.into());
+            }
             "list_history"
+        }
+        "project" => {
+            let action = need(&mut words, "操作（list、create、use、rename、delete）")?;
+            match action.as_str() {
+                "list" => "list_projects",
+                "create" => {
+                    let name = words.by_ref().collect::<Vec<_>>().join(" ");
+                    if name.trim().is_empty() {
+                        return Err("缺少项目名称".into());
+                    }
+                    a.insert("name".into(), name.into());
+                    "create_project"
+                }
+                "use" => {
+                    let target = words.by_ref().collect::<Vec<_>>().join(" ");
+                    if target.trim().is_empty() {
+                        return Err("缺少项目 ID 或名称".into());
+                    }
+                    a.insert("project".into(), target.into());
+                    "use_project"
+                }
+                "rename" => {
+                    a.insert("project".into(), need(&mut words, "项目 ID 或名称")?.into());
+                    let name = words.by_ref().collect::<Vec<_>>().join(" ");
+                    if name.trim().is_empty() {
+                        return Err("缺少新项目名称".into());
+                    }
+                    a.insert("name".into(), name.into());
+                    "rename_project"
+                }
+                "delete" => {
+                    let target = words.by_ref().collect::<Vec<_>>().join(" ");
+                    if target.trim().is_empty() {
+                        return Err("缺少项目 ID 或名称".into());
+                    }
+                    a.insert("project".into(), target.into());
+                    "delete_project"
+                }
+                _ => return Err(format!("无法识别的操作：project {action}")),
+            }
+        }
+        "collection" => {
+            let action = need(&mut words, "操作（list、create）")?;
+            match action.as_str() {
+                "list" => "list_collections",
+                "create" => {
+                    let name = words.by_ref().collect::<Vec<_>>().join(" ");
+                    if name.trim().is_empty() {
+                        return Err("缺少收藏夹名称".into());
+                    }
+                    a.insert("name".into(), name.into());
+                    "create_collection"
+                }
+                _ => return Err(format!("无法识别的操作：collection {action}")),
+            }
         }
         "image" => {
             let id = need(&mut words, "图片 ID 或任务 ID")?;

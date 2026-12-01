@@ -141,9 +141,13 @@ export function normalizeAgentConversations(value: unknown): AgentConversation[]
         round.userBranchId ??= group ?? round.userMessageId
         if (text && !group) groups.set(key, round.userBranchId)
       }
+      const projectId = typeof conversation.projectId === 'string' && conversation.projectId.trim()
+        ? conversation.projectId.trim()
+        : undefined
       return {
         id: conversation.id,
         title: typeof conversation.title === 'string' && conversation.title.trim() ? conversation.title : '新对话',
+        ...(projectId ? { projectId } : {}),
         ...(Array.isArray(conversation.visitedRoundIds) ? {
           visitedRoundIds: uniqueIds(normalizeStringArray(conversation.visitedRoundIds).filter((id) => roundIds.has(id))),
         } : {}),

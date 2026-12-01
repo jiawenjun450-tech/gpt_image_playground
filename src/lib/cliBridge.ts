@@ -22,6 +22,16 @@ import { getImageModelFamily } from './imageModels'
 import { getImageModelOptions } from './imageModelParams'
 import { resolveCustomProviderModel } from './imageProviderMappings'
 import { getTaskOutputSlots } from './taskState'
+import { getTaskFavoriteCollectionIds, normalizeFavoriteCollectionName } from './favoriteState'
+import {
+  DEFAULT_PROJECT_ID,
+  getItemProjectId,
+  getProjectCollections,
+  getProjectDefaultFavoriteCollectionId,
+  isValidProjectId,
+  normalizeProjectName,
+  resolveProjectRef,
+} from './projectState'
 import { getActualRatioAndResolution, normalizeSeedreamImageSize, SEEDREAM_RESOLUTIONS } from './size'
 import { shouldUseApiProxy } from './devProxy'
 import { fetchProviderModels } from './providerModels'
@@ -36,7 +46,17 @@ import {
   removeApiProfile,
   removeCustomProvider,
 } from './settingsActions'
-import { createInputImageFromFile, removeTaskOutput, submitTask, useStore, waitForTaskSettled } from '../store'
+import {
+  createFavoriteCollection,
+  createInputImageFromFile,
+  createProject,
+  deleteProject,
+  removeTaskOutput,
+  renameProject,
+  submitTask,
+  useStore,
+  waitForTaskSettled,
+} from '../store'
 
 // 仅客户端：执行命令行发来的命令（Rust 侧见 src-tauri/src/cli.rs）。
 // 命令直接操作应用里的设置、参数和历史，与用户在界面上操作的效果相同，结果立即反映到界面
@@ -210,6 +230,7 @@ function parseParams(args: Record<string, unknown>, settings = getSettings(), ha
 
 /** 图片文件在应用数据目录中的路径；name 是 --output 复制时用的文件名，同一任务多张时加序号 */
 async function imageFiles(ids: string[], fileNameBase: string) {
+  if (!ids.length) return []
   const paths = await invoke<Array<string | null>>('image_paths', { ids })
   return paths.flatMap((path, idx) => {
     if (!path) return []
@@ -234,12 +255,80 @@ async function describeTaskOutputs(task: TaskRecord) {
   }))
 }
 
+function getStoreProjects() {
+  const state = useStore.getState()
+  return state.projects?.length ? state.projects : [{ id: DEFAULT_PROJECT_ID, name: '默认项目', createdAt: 0, updatedAt: 0 }]
+}
+
+function getStoreActiveProjectId() {
+  return useStore.getState().activeProjectId || DEFAULT_PROJECT_ID
+}
+
+function getStoreFavoriteCollections() {
+  return useStore.getState().favoriteCollections ?? []
+}
+
+function resolveTargetProject(projectArg: unknown) {
+  const projects = getStoreProjects()
+  if (projectArg === undefined) {
+    const activeId = getStoreActiveProjectId()
+    return projects.find((p) => p.id === activeId) ?? projects[0]
+  }
+  if (typeof projectArg !== 'string') throw new Error('project 必须是项目 ID 或名称')
+  const resolved = resolveProjectRef(projects, projectArg)
+  if (!resolved.project) throw new Error(resolved.error)
+  return resolved.project
+}
+
+function resolveCollectionInProject(projectId: string, ref: string, createIfMissing: boolean) {
+  const normalized = normalizeFavoriteCollectionName(ref)
+  if (!normalized) throw new Error('收藏夹名称不能为空')
+  if (Array.from(normalized).length > 60) throw new Error('收藏夹名称最多 60 个字符')
+  const scoped = getProjectCollections(getStoreFavoriteCollections(), projectId)
+  const byId = scoped.find((c) => c.id === normalized)
+  if (byId) return byId
+  const byName = scoped.find((c) => c.name === normalized)
+  if (byName) return byName
+  if (!createIfMissing) {
+    const names = scoped.map((c) => `「${c.name}」`).join('、')
+    throw new Error(`项目内找不到收藏夹「${normalized}」${names ? `，当前收藏夹：${names}` : ''}`)
+  }
+  const created = createFavoriteCollection(normalized, projectId, { silent: true })
+  if (!created) throw new Error(`无法创建收藏夹「${normalized}」`)
+  return created
+}
+
+function describeTaskCollections(task: TaskRecord) {
+  const state = useStore.getState()
+  const projectId = getItemProjectId(task)
+  const allCollections = getStoreFavoriteCollections()
+  const defaultId = getProjectDefaultFavoriteCollectionId(
+    allCollections,
+    projectId,
+    state.defaultFavoriteCollectionId ?? null,
+    state.defaultFavoriteCollectionIdByProject,
+  )
+  const ids = getTaskFavoriteCollectionIds(task, defaultId)
+  const byId = new Map(allCollections.map((c) => [c.id, c.name]))
+  return ids.map((id) => byId.get(id)).filter((name): name is string => Boolean(name))
+}
+
 async function generateImage(requestId: number, args: Record<string, unknown>): Promise<CliReply> {
   const prompts = (Array.isArray(args.prompts) ? args.prompts : [args.prompt])
     .filter((item): item is string => typeof item === 'string')
     .map((item) => item.trim())
     .filter(Boolean)
   if (!prompts.length) throw new Error('提示词不能为空')
+
+  const targetProject = resolveTargetProject(args.project)
+  const rawCollections = Array.isArray(args.collections)
+    ? args.collections
+    : args.collection !== undefined ? [args.collection] : []
+  const targetCollections = rawCollections.map((item) => {
+    if (typeof item !== 'string') throw new Error('collection 必须是收藏夹名称或 ID')
+    return resolveCollectionInProject(targetProject.id, item, true)
+  })
+  const collectionIds = Array.from(new Set(targetCollections.map((c) => c.id)))
 
   // submitTask 遇到这些情况只在界面上提示，这里先检查，把原因交给命令行
   const profileError = validateApiProfile(getActiveApiProfile(getSettings()))
@@ -266,7 +355,14 @@ async function generateImage(requestId: number, args: Record<string, unknown>): 
   }
 
   if (Object.keys(params).length) useStore.getState().setParams(params)
-  const taskIds = await submitTask({ input: { prompts, inputImages } })
+  const taskIds = await submitTask({
+    input: {
+      prompts,
+      inputImages,
+      ...(args.project !== undefined ? { projectId: targetProject.id } : {}),
+      ...(collectionIds.length ? { collectionIds } : {}),
+    },
+  })
   if (!taskIds.length) throw new Error('应用没有创建任务，原因见应用中的提示')
   // 命令行中途被中断时，凭这些 ID 用 history 查结果
   await invoke('cli_progress', { id: requestId, text: `已提交任务：${taskIds.join('、')}` })
@@ -293,38 +389,201 @@ async function generateImage(requestId: number, args: Record<string, unknown>): 
     files.push(...taskFiles)
     const failed = task.outputErrors?.length ? `；另有 ${task.outputErrors.length} 张失败` : ''
     lines.push(`${label}任务 ${task.id} 完成${failed}，图片：`, ...taskFiles.map((file) => `  ${file.path}`))
-    results.push({ task_id: task.id, status: 'done', image_ids: task.outputImages, files: taskFiles.map((file) => file.path), failed_images: task.outputErrors?.length ?? 0, outputs: await describeTaskOutputs(task) })
+    results.push({
+      task_id: task.id,
+      project_id: targetProject.id,
+      project: targetProject.name,
+      collections: describeTaskCollections(task),
+      status: 'done',
+      image_ids: task.outputImages,
+      files: taskFiles.map((file) => file.path),
+      failed_images: task.outputErrors?.length ?? 0,
+      outputs: await describeTaskOutputs(task),
+    })
   }
   if (taskIds.length < prompts.length) lines.push(`批量提交被停止，只开始了 ${taskIds.length} / ${prompts.length} 条`)
   if (!files.length) throw new Error(lines.join('\n'))
-  return { text: lines.join('\n'), data: { tasks: results, submitted: taskIds.length, requested: prompts.length, files: files.map((file) => file.path) }, files }
+  return {
+    text: lines.join('\n'),
+    data: {
+      project_id: targetProject.id,
+      project: targetProject.name,
+      collections: targetCollections.map((c) => c.name),
+      tasks: results,
+      submitted: taskIds.length,
+      requested: prompts.length,
+      files: files.map((file) => file.path),
+    },
+    files,
+  }
 }
 
 async function listHistory(args: Record<string, unknown>) {
   const limit = Math.min(50, Math.max(1, Math.floor(Number(args.limit) || 10)))
   const offset = Math.max(0, Math.floor(Number(args.offset) || 0))
   const ids = Array.isArray(args.task_ids) ? args.task_ids.map(String) : null
-  const all = useStore.getState().tasks
+  const allProjects = args.all_projects === true
+  if (allProjects && args.project !== undefined) throw new Error('--all-projects 不与 --project 同时使用')
+  const state = useStore.getState()
+  const projects = getStoreProjects()
+  const projectNameById = new Map(projects.map((p) => [p.id, p.name]))
+  const targetProject = !ids && !allProjects ? resolveTargetProject(args.project) : args.project !== undefined ? resolveTargetProject(args.project) : null
+  const rawCollections = Array.isArray(args.collections)
+    ? args.collections
+    : args.collection !== undefined ? [args.collection] : []
+
+  let all = state.tasks
+  if (targetProject) {
+    all = all.filter((task) => getItemProjectId(task) === targetProject.id)
+  }
+  if (rawCollections.length) {
+    const allCollections = getStoreFavoriteCollections()
+    const matchedIds = new Set<string>()
+    for (const raw of rawCollections) {
+      if (typeof raw !== 'string') throw new Error('collection 必须是收藏夹名称或 ID')
+      if (targetProject) {
+        matchedIds.add(resolveCollectionInProject(targetProject.id, raw, false).id)
+      } else {
+        const normalized = normalizeFavoriteCollectionName(raw)
+        const found = allCollections.filter((c) => c.id === normalized || c.name === normalized)
+        if (!found.length) throw new Error(`找不到收藏夹「${normalized}」`)
+        for (const c of found) matchedIds.add(c.id)
+      }
+    }
+    all = all.filter((task) => {
+      const pid = getItemProjectId(task)
+      const defaultId = getProjectDefaultFavoriteCollectionId(allCollections, pid, state.defaultFavoriteCollectionId ?? null, state.defaultFavoriteCollectionIdByProject)
+      return getTaskFavoriteCollectionIds(task, defaultId).some((id) => matchedIds.has(id))
+    })
+  }
+
   const tasks = ids ? all.filter((task) => ids.includes(task.id)) : all.slice(offset, offset + limit)
   const missing = ids?.filter((id) => !all.some((task) => task.id === id)) ?? []
   return json({
+    ...(targetProject ? { project_id: targetProject.id, project: targetProject.name } : {}),
     total: all.length,
     ...(missing.length ? { missing } : {}),
-    tasks: await Promise.all(tasks.map(async (task) => ({
-      task_id: task.id,
-      status: task.status,
-      prompt: task.prompt,
-      params: task.params,
-      profile: task.apiProfileName,
-      model: task.apiModel,
-      created_at: new Date(task.createdAt).toISOString(),
-      reference_image_ids: task.inputImageIds,
-      image_ids: task.outputImages,
-      outputs: await describeTaskOutputs(task),
-      files: (await imageFiles(task.outputImages, `task-${task.id}`)).map((file) => file.path),
-      error: task.error,
-    }))),
+    tasks: await Promise.all(tasks.map(async (task) => {
+      const pid = getItemProjectId(task)
+      return {
+        task_id: task.id,
+        project_id: pid,
+        project: projectNameById.get(pid) ?? pid,
+        collections: describeTaskCollections(task),
+        status: task.status,
+        prompt: task.prompt,
+        params: task.params,
+        profile: task.apiProfileName,
+        model: task.apiModel,
+        created_at: new Date(task.createdAt).toISOString(),
+        reference_image_ids: task.inputImageIds,
+        image_ids: task.outputImages,
+        outputs: await describeTaskOutputs(task),
+        files: (await imageFiles(task.outputImages, `task-${task.id}`)).map((file) => file.path),
+        error: task.error,
+      }
+    })),
   })
+}
+
+function listProjectsCli() {
+  const state = useStore.getState()
+  const projects = getStoreProjects()
+  const activeProjectId = getStoreActiveProjectId()
+  const allCollections = getStoreFavoriteCollections()
+  const items = projects.map((project) => ({
+    id: project.id,
+    name: project.name,
+    active: project.id === activeProjectId,
+    task_count: state.tasks.filter((task) => getItemProjectId(task) === project.id).length,
+    collection_count: getProjectCollections(allCollections, project.id).length,
+  }))
+  const lines = items.map((item) => `${item.active ? '* ' : '  '}${item.name}（${item.id}） - ${item.task_count} 个任务，${item.collection_count} 个收藏夹`)
+  return { text: lines.join('\n'), data: { active_project_id: activeProjectId, projects: items } }
+}
+
+function createProjectCli(args: Record<string, unknown>) {
+  const name = typeof args.name === 'string' ? normalizeProjectName(args.name) : ''
+  if (!name) throw new Error('项目名称不能为空')
+  if (Array.from(name).length > 60) throw new Error('项目名称最多 60 个字符')
+  const customId = typeof args.id === 'string' ? args.id.trim() : ''
+  if (customId && !isValidProjectId(customId)) {
+    throw new Error('项目 ID 只能包含字母、数字、下划线和连字符（最多 64 位）')
+  }
+  const existing = customId ? getStoreProjects().find((p) => p.id === customId) : undefined
+  if (existing) throw new Error(`项目 ID「${customId}」已存在（${existing.name}）`)
+  const activate = args.use === true
+  const project = createProject(name, { ...(customId ? { id: customId } : {}), activate, silent: true })
+  if (!project) throw new Error('创建项目失败')
+  return {
+    text: `已创建项目「${project.name}」（${project.id}）${activate ? '并设为当前项目' : ''}`,
+    data: { id: project.id, name: project.name, active: getStoreActiveProjectId() === project.id },
+  }
+}
+
+function useProjectCli(args: Record<string, unknown>) {
+  const target = resolveTargetProject(args.project)
+  useStore.getState().setActiveProjectId(target.id)
+  return {
+    text: `已切换到项目「${target.name}」（${target.id}）`,
+    data: { active_project_id: target.id, id: target.id, name: target.name },
+  }
+}
+
+function renameProjectCli(args: Record<string, unknown>) {
+  const target = resolveTargetProject(args.project)
+  const name = typeof args.name === 'string' ? normalizeProjectName(args.name) : ''
+  if (!name) throw new Error('新项目名称不能为空')
+  if (Array.from(name).length > 60) throw new Error('项目名称最多 60 个字符')
+  if (!renameProject(target.id, name, { silent: true })) throw new Error('重命名项目失败')
+  return {
+    text: `已将项目「${target.id}」重命名为「${name}」`,
+    data: { id: target.id, name },
+  }
+}
+
+async function deleteProjectCli(args: Record<string, unknown>) {
+  const target = resolveTargetProject(args.project)
+  if (target.id === DEFAULT_PROJECT_ID) throw new Error('默认项目不能删除')
+  const deleteTasks = args.delete_tasks === true
+  if (!await deleteProject(target.id, deleteTasks, { silent: true })) throw new Error('删除项目失败')
+  return {
+    text: `已删除项目「${target.name}」（${target.id}）${deleteTasks ? '及其任务和对话' : '，项目内任务和对话已移回默认项目'}`,
+    data: { deleted_project_id: target.id, deleted_tasks: deleteTasks, active_project_id: getStoreActiveProjectId() },
+  }
+}
+
+function listCollectionsCli(args: Record<string, unknown>) {
+  const state = useStore.getState()
+  const project = resolveTargetProject(args.project)
+  const allCollections = getStoreFavoriteCollections()
+  const collections = getProjectCollections(allCollections, project.id)
+  const defaultId = getProjectDefaultFavoriteCollectionId(allCollections, project.id, state.defaultFavoriteCollectionId ?? null, state.defaultFavoriteCollectionIdByProject)
+  const projectTasks = state.tasks.filter((task) => getItemProjectId(task) === project.id)
+  const items = collections.map((collection) => ({
+    id: collection.id,
+    name: collection.name,
+    is_default: collection.id === defaultId,
+    task_count: projectTasks.filter((task) => getTaskFavoriteCollectionIds(task, defaultId).includes(collection.id)).length,
+  }))
+  const lines = items.map((item) => `${item.is_default ? '* ' : '  '}${item.name}（${item.id}） - ${item.task_count} 个任务`)
+  return {
+    text: lines.join('\n'),
+    data: { project_id: project.id, project: project.name, default_collection_id: defaultId, collections: items },
+  }
+}
+
+function createCollectionCli(args: Record<string, unknown>) {
+  const project = resolveTargetProject(args.project)
+  const name = typeof args.name === 'string' ? normalizeFavoriteCollectionName(args.name) : ''
+  if (!name) throw new Error('收藏夹名称不能为空')
+  if (Array.from(name).length > 60) throw new Error('收藏夹名称最多 60 个字符')
+  const collection = createFavoriteCollection(name, project.id, { silent: true })
+  if (!collection) throw new Error('创建收藏夹失败')
+  return {
+    text: `已在项目「${project.name}」下准备好收藏夹「${collection.name}」（${collection.id}）`,
+    data: { project_id: project.id, project: project.name, id: collection.id, name: collection.name },
+  }
 }
 
 async function getImage(args: Record<string, unknown>): Promise<CliReply> {
@@ -568,6 +827,20 @@ async function runTool(request: CliRequest): Promise<CliReply> {
       return getImage(args)
     case 'delete_task_result':
       return deleteTaskResult(args)
+    case 'list_projects':
+      return listProjectsCli()
+    case 'create_project':
+      return createProjectCli(args)
+    case 'use_project':
+      return useProjectCli(args)
+    case 'rename_project':
+      return renameProjectCli(args)
+    case 'delete_project':
+      return deleteProjectCli(args)
+    case 'list_collections':
+      return listCollectionsCli(args)
+    case 'create_collection':
+      return createCollectionCli(args)
     case 'get_settings':
       return json(await describeSettings())
     case 'get_parameters':

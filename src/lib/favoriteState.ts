@@ -29,9 +29,13 @@ export function normalizeFavoriteCollections(value: unknown, now = Date.now()): 
     const name = normalizeFavoriteCollectionName(typeof collection.name === 'string' ? collection.name : '')
     if (!name) continue
     ids.add(collection.id)
+    const projectId = typeof collection.projectId === 'string' && collection.projectId.trim()
+      ? collection.projectId.trim()
+      : undefined
     normalized.push({
       id: collection.id,
       name: name.slice(0, 60),
+      ...(projectId ? { projectId } : {}),
       createdAt: typeof collection.createdAt === 'number' ? collection.createdAt : now,
       updatedAt: typeof collection.updatedAt === 'number' ? collection.updatedAt : now,
     })

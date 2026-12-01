@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useDialogLayer } from '../hooks/useDialogLayer'
-import { refreshClientUpdate, requestClientUpdateInstall, startClientUpdateDownload, useClientUpdate } from '../hooks/useClientUpdate'
 import { PULL_THRESHOLD, usePullUpToLoad } from '../hooks/usePullUpToLoad'
 import { checkForUpdates, ignoreReleaseVersion, loadOlderReleases, setUpdateModalOpen, useReleaseUpdates } from '../hooks/useReleaseUpdates'
-import { formatUpdateProgress } from '../lib/clientUpdate'
 import { isTauri, openExternal } from '../lib/platform'
 import { compareVersions, MANUAL_CHECK_MIN_INTERVAL_MS, RELEASES_PAGE_URL, shouldShowUpdate, stripReleaseHeading } from '../lib/releaseUpdates'
-import { useStore } from '../store'
 import MarkdownRenderer from './MarkdownRenderer'
 import { CloseIcon, ExternalLinkIcon } from './icons'
 
@@ -15,41 +12,6 @@ function formatReleaseDate(value: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
-}
-
-const CLIENT_UPDATE_LABELS = {
-  idle: '下载',
-  downloading: '下载中…',
-  ready: '安装',
-  installing: '安装中…',
-}
-
-// 下载进度更新频繁，按钮单独订阅 store，避免整个弹窗随之重渲染
-function ClientUpdateButton({ version }: { version: string }) {
-  const status = useClientUpdate((s) => s.status)
-  const progress = useClientUpdate((s) => s.progress)
-
-  // 最新版本变化时重新检查本地安装包
-  useEffect(() => {
-    void refreshClientUpdate()
-  }, [version])
-
-  const handleClick = () => {
-    if (status !== 'ready') return void startClientUpdateDownload(version)
-    requestClientUpdateInstall(version)
-  }
-
-  const label = status === 'downloading' && progress ? `下载中 ${formatUpdateProgress(progress)}` : CLIENT_UPDATE_LABELS[status]
-  return (
-    <button
-      type="button"
-      disabled={status === 'downloading' || status === 'installing'}
-      onClick={handleClick}
-      className="whitespace-nowrap rounded-xl bg-blue-500 px-3 py-2 text-sm font-medium text-white tabular-nums sm:px-4 transition hover:bg-blue-600 disabled:cursor-default disabled:opacity-70 disabled:hover:bg-blue-500"
-    >
-      {label}
-    </button>
-  )
 }
 
 function UpdateModalContent() {
@@ -103,7 +65,7 @@ function UpdateModalContent() {
   }, [releases.length])
 
   const hasUpdate = Boolean(latest && compareVersions(latest.version, __APP_VERSION__) > 0)
-  const showClientUpdate = isTauri && hasUpdate
+  const downloadTarget = latest?.downloadUrl ?? latest?.url ?? RELEASES_PAGE_URL
   // 没有版本列表时正文已显示加载中或失败详情，标题下只给简短状态，不重复
   const status = !releases.length
     ? !loading && (error || checkError)
@@ -260,12 +222,28 @@ function UpdateModalContent() {
           <div className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
+              disabled={loading}
+              onClick={() => void run(() => checkForUpdates(MANUAL_CHECK_MIN_INTERVAL_MS))}
+              className="whitespace-nowrap rounded-xl border border-transparent bg-black/[0.04] px-3 py-2 text-sm text-gray-600 sm:px-4 transition hover:bg-black/[0.07] disabled:cursor-default disabled:opacity-60 dark:bg-white/[0.06] dark:text-gray-300 dark:hover:bg-white/[0.1]"
+            >
+              {loading ? '检查中…' : '检查更新'}
+            </button>
+            <button
+              type="button"
               onClick={close}
               className="whitespace-nowrap rounded-xl border border-transparent bg-black/[0.04] px-3 py-2 text-sm text-gray-600 sm:px-4 transition hover:bg-black/[0.07] dark:bg-white/[0.06] dark:text-gray-400 dark:hover:bg-white/[0.1]"
             >
               关闭
             </button>
-            {!isTauri && (
+            {hasUpdate && latest ? (
+              <button
+                type="button"
+                onClick={() => void openExternal(downloadTarget)}
+                className="whitespace-nowrap rounded-xl bg-blue-500 px-3 py-2 text-sm font-medium text-white sm:px-4 transition hover:bg-blue-600"
+              >
+                {isTauri ? '下载新版本' : '前往 GitHub 查看'}
+              </button>
+            ) : !isTauri && (
               <button
                 type="button"
                 onClick={() => void openExternal(latest?.url ?? RELEASES_PAGE_URL)}
@@ -274,7 +252,6 @@ function UpdateModalContent() {
                 前往 GitHub 查看
               </button>
             )}
-            {showClientUpdate && latest && <ClientUpdateButton version={latest.version} />}
           </div>
         </div>
       </div>

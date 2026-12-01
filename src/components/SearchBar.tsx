@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { clearFailedTasks, useStore, taskMatchesFilterStatus, taskMatchesSearchQuery } from '../store'
 import { ALL_FAVORITES_COLLECTION_ID, getTaskFavoriteCollectionIds } from '../lib/favoriteState'
 import { isPrivacyHiddenTask } from '../lib/privacyMode'
+import { getItemProjectId, getProjectDefaultFavoriteCollectionId } from '../lib/projectState'
 import { useTooltip } from '../hooks/useTooltip'
 import Select from './Select'
 import { ChevronLeftIcon, CollectionManageIcon, FavoriteIcon, TrashIcon } from './icons'
@@ -59,11 +60,13 @@ export default function SearchBar() {
   const openManageCollectionsModal = useStore((s) => s.openManageCollectionsModal)
   const failedCount = useStore((s) => {
     const q = s.searchQuery.trim().toLowerCase()
+    const defaultCollectionId = getProjectDefaultFavoriteCollectionId(s.favoriteCollections, s.activeProjectId, s.defaultFavoriteCollectionId, s.defaultFavoriteCollectionIdByProject)
     return s.tasks.filter((task) => {
+      if (getItemProjectId(task) !== s.activeProjectId) return false
       if (!taskMatchesFilterStatus(task, 'error') || isPrivacyHiddenTask(s.privacyMode, task)) return false
       if (s.filterFavorite) {
         if (!task.isFavorite) return false
-        if (s.activeFavoriteCollectionId && s.activeFavoriteCollectionId !== ALL_FAVORITES_COLLECTION_ID && !getTaskFavoriteCollectionIds(task, s.defaultFavoriteCollectionId).includes(s.activeFavoriteCollectionId)) return false
+        if (s.activeFavoriteCollectionId && s.activeFavoriteCollectionId !== ALL_FAVORITES_COLLECTION_ID && !getTaskFavoriteCollectionIds(task, defaultCollectionId).includes(s.activeFavoriteCollectionId)) return false
       }
       return taskMatchesSearchQuery(task, q)
     }).length
@@ -102,12 +105,14 @@ export default function SearchBar() {
   const handleClearFailed = () => {
     const state = useStore.getState()
     const q = state.searchQuery.trim().toLowerCase()
+    const defaultCollectionId = getProjectDefaultFavoriteCollectionId(state.favoriteCollections, state.activeProjectId, state.defaultFavoriteCollectionId, state.defaultFavoriteCollectionIdByProject)
     const failedTaskIds = state.tasks
       .filter((task) => {
+        if (getItemProjectId(task) !== state.activeProjectId) return false
         if (!taskMatchesFilterStatus(task, 'error') || isPrivacyHiddenTask(state.privacyMode, task)) return false
         if (state.filterFavorite) {
           if (!task.isFavorite) return false
-          if (state.activeFavoriteCollectionId && state.activeFavoriteCollectionId !== ALL_FAVORITES_COLLECTION_ID && !getTaskFavoriteCollectionIds(task, state.defaultFavoriteCollectionId).includes(state.activeFavoriteCollectionId)) return false
+          if (state.activeFavoriteCollectionId && state.activeFavoriteCollectionId !== ALL_FAVORITES_COLLECTION_ID && !getTaskFavoriteCollectionIds(task, defaultCollectionId).includes(state.activeFavoriteCollectionId)) return false
         }
         return taskMatchesSearchQuery(task, q)
       })

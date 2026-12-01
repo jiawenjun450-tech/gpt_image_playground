@@ -18,6 +18,7 @@ import type {
   LightboxContext,
   SketchBoardRequest,
   TaskRecord,
+  ProjectItem,
   FavoriteCollection,
   ResponsesOutputItem,
   StoredImage,
@@ -77,6 +78,23 @@ import { deleteAgentRoundFromConversation, getAgentRoundDeletionTaskIds, getAgen
 import { canonicalizeBatchFunctionCallArguments, countResponseToolCalls, createReadyAgentRecoveredToolState, getAgentFunctionOutputCallIds, getAgentRecoveredFailureError, getAgentRecoveredToolCallCount, getPersistableAgentConversations, getPersistableRawResponsePayload, mergeResponseOutputItems, scrubResponseOutputForDeletedAgentTasks, scrubTaskRawResponsePayloadForDeletedTasks } from './lib/agentResponseState'
 import { agentDraftKey, getAgentDraftOwner, isAgentEditComposerCurrent, removeConversationInputDrafts, cleanStaleAgentInputDrafts, clearInputDraftState, hydrateInputDraftImages, normalizeAgentInputDrafts, reconcileAgentDraftsAfterDeletion, restoreAgentDraftsAfterImport, restoreAgentInputDraftState, restoreGalleryInputDraftState, saveActiveAgentInputDrafts, saveGalleryInputDraft, syncActiveInputDraft, updateInputDraftImages } from './lib/inputDraftState'
 import { ALL_FAVORITES_COLLECTION_ID, DEFAULT_FAVORITE_COLLECTION_ID, createDefaultFavoriteCollection, deleteFavoriteCollectionState, ensureDefaultFavoriteCollection, getNewTaskFavoritePatch, getTaskFavoriteCollectionIds, mergeFavoriteCollections, normalizeFavoriteCollectionIds, normalizeFavoriteCollectionName, normalizeFavoriteCollections, normalizeFavoritePatch, normalizeLoadedFavoriteState, resolveDefaultFavoriteCollectionId, sameFavoriteCollectionIds } from './lib/favoriteState'
+import {
+  DEFAULT_PROJECT_ID,
+  createDefaultProject,
+  createProjectDefaultCollection,
+  ensureProjectCollections,
+  getItemProjectId,
+  getProjectCollections,
+  getProjectDefaultFavoriteCollectionId,
+  getProjectDeletionPlan,
+  isValidProjectId,
+  mergeProjects,
+  normalizeDefaultFavoriteCollectionIdByProject,
+  normalizeProjectName,
+  normalizeProjects,
+  reorderProjectCollections,
+  resolveActiveProjectId,
+} from './lib/projectState'
 import { createPersistedState, mergePersistedAgentConversations, migratePersistedState, normalizePersistedState } from './lib/persistedState'
 import { createTaskDonePatch, createTaskErrorPatch, deriveAgentImageActualParams, deriveGalleryActualParams, firstActualParams, getTaskOutputSlots, mapActualParamsByImage, mapRevisedPromptsByImage, markInterruptedOpenAIRunningTasks, normalizeTaskImageMetadata } from './lib/taskState'
 import { stripInjectedCodexCliSizePrompt } from './lib/size'
@@ -248,10 +266,11 @@ function mergeImportedAgentConversations(current: AgentConversation[], imported:
   return merged
 }
 
-function createAgentConversation(now = Date.now()): AgentConversation {
+function createAgentConversation(now = Date.now(), projectId = DEFAULT_PROJECT_ID): AgentConversation {
   return {
     id: genId(),
     title: '新对话',
+    ...(projectId !== DEFAULT_PROJECT_ID ? { projectId } : {}),
     activeRoundId: null,
     createdAt: now,
     updatedAt: now,
@@ -394,10 +413,15 @@ interface AppState {
   // 任务列表
   tasks: TaskRecord[]
   setTasks: (t: TaskRecord[]) => void
+  projects: ProjectItem[]
+  activeProjectId: string
+  setProjects: (projects: ProjectItem[]) => void
+  setActiveProjectId: (projectId: string) => void
   favoriteCollections: FavoriteCollection[]
   setFavoriteCollections: (collections: FavoriteCollection[]) => void
   defaultFavoriteCollectionId: string | null
-  setDefaultFavoriteCollectionId: (id: string | null) => void
+  defaultFavoriteCollectionIdByProject: Record<string, string | null>
+  setDefaultFavoriteCollectionId: (id: string | null, projectId?: string) => void
   activeFavoriteCollectionId: string | null
   isManageCollectionsModalOpen: boolean
   setActiveFavoriteCollectionId: (id: string | null) => void
@@ -872,7 +896,9 @@ export const useStore = create<AppState>()(
       agentGeneratingTitleIds: {},
       createAgentConversation: () => {
         const now = Date.now()
-        const latestConversation = getLatestAgentConversation(get().agentConversations)
+        const activeProjectId = get().activeProjectId
+        const projectConversations = get().agentConversations.filter((c) => getItemProjectId(c) === activeProjectId)
+        const latestConversation = getLatestAgentConversation(projectConversations)
         if (latestConversation && isEmptyAgentConversation(latestConversation) && !preparingAgentConversations.has(latestConversation.id)) {
           set((state) => {
             const agentInputDrafts = saveActiveAgentInputDrafts(state)
@@ -892,7 +918,7 @@ export const useStore = create<AppState>()(
           return latestConversation.id
         }
 
-        const conversation = createAgentConversation(now)
+        const conversation = createAgentConversation(now, activeProjectId)
         set((state) => {
           const agentInputDrafts = saveActiveAgentInputDrafts(!state.activeAgentConversationId && !state.agentConversations.length
             ? { ...state, activeAgentConversationId: conversation.id, agentEditingRoundId: null }
@@ -1010,20 +1036,71 @@ export const useStore = create<AppState>()(
           ? { supportPromptSkippedForImportedData: false }
           : {}),
       })),
+      projects: [createDefaultProject()],
+      activeProjectId: DEFAULT_PROJECT_ID,
+      setProjects: (projects) => set((state) => {
+        const nextProjects = normalizeProjects(projects)
+        const ensured = ensureProjectCollections(
+          nextProjects,
+          state.favoriteCollections,
+          state.defaultFavoriteCollectionId,
+          state.defaultFavoriteCollectionIdByProject,
+        )
+        return {
+          projects: nextProjects,
+          activeProjectId: resolveActiveProjectId(nextProjects, state.activeProjectId),
+          favoriteCollections: ensured.collections,
+          defaultFavoriteCollectionId: ensured.defaultFavoriteCollectionId,
+          defaultFavoriteCollectionIdByProject: ensured.defaultFavoriteCollectionIdByProject,
+        }
+      }),
+      setActiveProjectId: (projectId) => set((state) => {
+        if (!state.projects.some((p) => p.id === projectId) || state.activeProjectId === projectId) return state
+        const agentInputDrafts = saveActiveAgentInputDrafts(state)
+        const targetConversations = state.agentConversations.filter((c) => getItemProjectId(c) === projectId && !isPrivacyHiddenConversation(state.privacyMode, c))
+        const nextConversationId = getLatestAgentConversation(targetConversations)?.id ?? null
+        return {
+          activeProjectId: projectId,
+          activeFavoriteCollectionId: null,
+          selectedTaskIds: [],
+          selectedFavoriteCollectionIds: [],
+          activeAgentConversationId: nextConversationId,
+          agentInputDrafts,
+          agentEditingRoundId: null,
+          ...(state.appMode === 'agent' ? restoreAgentInputDraftState(agentInputDrafts, nextConversationId) : {}),
+        }
+      }),
       favoriteCollections: [createDefaultFavoriteCollection()],
       setFavoriteCollections: (favoriteCollections) => set((state) => {
-        const nextCollections = ensureDefaultFavoriteCollection(normalizeFavoriteCollections(favoriteCollections))
+        const normalized = ensureDefaultFavoriteCollection(normalizeFavoriteCollections(favoriteCollections))
+        const ensured = ensureProjectCollections(
+          state.projects,
+          normalized,
+          state.defaultFavoriteCollectionId,
+          state.defaultFavoriteCollectionIdByProject,
+        )
         return {
-          favoriteCollections: nextCollections,
-          defaultFavoriteCollectionId: resolveDefaultFavoriteCollectionId(nextCollections, state.defaultFavoriteCollectionId),
+          favoriteCollections: ensured.collections,
+          defaultFavoriteCollectionId: ensured.defaultFavoriteCollectionId,
+          defaultFavoriteCollectionIdByProject: ensured.defaultFavoriteCollectionIdByProject,
         }
       }),
       defaultFavoriteCollectionId: DEFAULT_FAVORITE_COLLECTION_ID,
-      setDefaultFavoriteCollectionId: (defaultFavoriteCollectionId) => set((state) => (
-        defaultFavoriteCollectionId === null || state.favoriteCollections.some((collection) => collection.id === defaultFavoriteCollectionId)
-          ? { defaultFavoriteCollectionId }
-          : state
-      )),
+      defaultFavoriteCollectionIdByProject: { [DEFAULT_PROJECT_ID]: DEFAULT_FAVORITE_COLLECTION_ID },
+      setDefaultFavoriteCollectionId: (defaultFavoriteCollectionId, projectId) => set((state) => {
+        const targetProjectId = projectId ?? state.activeProjectId
+        const projectCollections = getProjectCollections(state.favoriteCollections, targetProjectId)
+        if (defaultFavoriteCollectionId !== null && !projectCollections.some((collection) => collection.id === defaultFavoriteCollectionId)) {
+          return state
+        }
+        return {
+          defaultFavoriteCollectionIdByProject: {
+            ...state.defaultFavoriteCollectionIdByProject,
+            [targetProjectId]: defaultFavoriteCollectionId,
+          },
+          ...(targetProjectId === DEFAULT_PROJECT_ID ? { defaultFavoriteCollectionId } : {}),
+        }
+      }),
       activeFavoriteCollectionId: null,
       isManageCollectionsModalOpen: false,
       setActiveFavoriteCollectionId: (activeFavoriteCollectionId) => set({ activeFavoriteCollectionId, selectedTaskIds: [], selectedFavoriteCollectionIds: [] }),
@@ -1613,14 +1690,33 @@ export async function initStore() {
   const { tasks: markedTasks, interruptedTasks } = markInterruptedOpenAIRunningTasks(storedTasks, Date.now())
   const interruptedTaskIds = new Set(interruptedTasks.map((task) => task.id))
   const favoriteState = useStore.getState()
-  const normalizedFavorites = normalizeLoadedFavoriteState(markedTasks.map(getPersistableTask), favoriteState.favoriteCollections, favoriteState.defaultFavoriteCollectionId)
+  const referencedProjectIds = [
+    ...markedTasks.map((task) => getItemProjectId(task)),
+    ...loadedAgentConversations.map((conversation) => getItemProjectId(conversation)),
+    ...favoriteState.favoriteCollections.map((collection) => getItemProjectId(collection)),
+  ]
+  const reconciledProjects = mergeProjects(favoriteState.projects, [], referencedProjectIds)
+  const ensuredProjects = ensureProjectCollections(
+    reconciledProjects,
+    favoriteState.favoriteCollections,
+    favoriteState.defaultFavoriteCollectionId,
+    favoriteState.defaultFavoriteCollectionIdByProject,
+  )
+  const normalizedFavorites = normalizeLoadedFavoriteState(markedTasks.map(getPersistableTask), ensuredProjects.collections, ensuredProjects.defaultFavoriteCollectionId)
+  const finalProjects = ensureProjectCollections(
+    reconciledProjects,
+    normalizedFavorites.collections,
+    normalizedFavorites.defaultFavoriteCollectionId,
+    ensuredProjects.defaultFavoriteCollectionIdByProject,
+  )
   const tasks = normalizedFavorites.tasks
-  if (normalizedFavorites.collections !== favoriteState.favoriteCollections) {
-    favoriteState.setFavoriteCollections(normalizedFavorites.collections)
-  }
-  if (normalizedFavorites.defaultFavoriteCollectionId !== favoriteState.defaultFavoriteCollectionId) {
-    useStore.getState().setDefaultFavoriteCollectionId(normalizedFavorites.defaultFavoriteCollectionId)
-  }
+  useStore.setState({
+    projects: reconciledProjects,
+    activeProjectId: resolveActiveProjectId(reconciledProjects, favoriteState.activeProjectId),
+    favoriteCollections: finalProjects.collections,
+    defaultFavoriteCollectionId: finalProjects.defaultFavoriteCollectionId,
+    defaultFavoriteCollectionIdByProject: finalProjects.defaultFavoriteCollectionIdByProject,
+  })
   const migrationWrites: Promise<unknown>[] = tasks
     .filter((task, index) => normalizedFavorites.changed || interruptedTaskIds.has(task.id) || task.rawResponsePayload !== markedTasks[index]?.rawResponsePayload || task.actualParams !== markedTasks[index]?.actualParams || task.actualParamsByImage !== markedTasks[index]?.actualParamsByImage || task.revisedPromptByImage !== markedTasks[index]?.revisedPromptByImage)
     .map((task) => putTask(task))
@@ -1635,9 +1731,11 @@ export async function initStore() {
         ? { ...round, status: 'running', error: null, finishedAt: null }
         : round),
   }))
-  const activeAgentConversationId = useStore.getState().activeAgentConversationId && loadedAgentConversations.some((conversation) => conversation.id === useStore.getState().activeAgentConversationId)
+  const activeProjectId = useStore.getState().activeProjectId
+  const projectConversations = loadedAgentConversations.filter((conversation) => getItemProjectId(conversation) === activeProjectId)
+  const activeAgentConversationId = useStore.getState().activeAgentConversationId && projectConversations.some((conversation) => conversation.id === useStore.getState().activeAgentConversationId)
     ? useStore.getState().activeAgentConversationId
-    : loadedAgentConversations[0]?.id ?? null
+    : projectConversations[0]?.id ?? null
   if (loadedAgentConversations.length > 0 || legacyAgentConversations.length > 0) {
     useStore.setState((state) => {
       const agentInputDrafts = cleanStaleAgentInputDrafts(
@@ -1740,6 +1838,8 @@ export async function initStore() {
 export interface SubmitInput {
   prompts: string[]
   inputImages: InputImage[]
+  projectId?: string
+  collectionIds?: string[]
 }
 
 /** 提交新任务，返回已开始的任务 id；批量提交时等全部任务结束后才返回 */
@@ -1867,19 +1967,31 @@ export async function submitTask(options: { allowFullMask?: boolean; useCurrentA
     useStore.getState().setParams(normalizedParamPatch)
   }
 
-  // 命令行提交与当前界面无关，不加入收藏夹
+  // 命令行提交可显式指定项目和收藏夹；未指定时归入当前项目，不自动跟随界面收藏夹状态
+  const targetProjectId = input?.projectId ?? state.activeProjectId
+  const explicitCollectionIds = input?.collectionIds ? normalizeFavoriteCollectionIds(input.collectionIds) : []
   const saveToFavorite = !input && normalizedSettings.saveTasksToActiveFavoriteCollection
   const taskIds: string[] = []
   const startTask = async (taskPrompt: string) => {
+    const latestState = useStore.getState()
+    const projectCollections = getProjectCollections(latestState.favoriteCollections, targetProjectId)
+    const projectDefaultCollectionId = getProjectDefaultFavoriteCollectionId(
+      latestState.favoriteCollections,
+      targetProjectId,
+      latestState.defaultFavoriteCollectionId,
+      latestState.defaultFavoriteCollectionIdByProject,
+    )
     // 按点击提交时所在的收藏夹页决定；创建时该收藏夹已被删除则加入默认收藏夹
-    const favoritePatch = saveToFavorite
-      ? getNewTaskFavoritePatch({
-        filterFavorite: state.filterFavorite,
-        activeFavoriteCollectionId: state.activeFavoriteCollectionId,
-        favoriteCollections: useStore.getState().favoriteCollections,
-        defaultFavoriteCollectionId: useStore.getState().defaultFavoriteCollectionId,
-      })
-      : null
+    const favoritePatch = explicitCollectionIds.length
+      ? { favoriteCollectionIds: explicitCollectionIds, isFavorite: true }
+      : saveToFavorite
+        ? getNewTaskFavoritePatch({
+          filterFavorite: state.filterFavorite,
+          activeFavoriteCollectionId: state.activeFavoriteCollectionId,
+          favoriteCollections: projectCollections,
+          defaultFavoriteCollectionId: projectDefaultCollectionId,
+        })
+        : null
     // SVG 和 GIF 无法本地抠图，只能使用接口原生透明背景
     const transparentMeta = taskParams.transparent_output && activeProfile.transparentBackgroundMethod === 'local' && !isVectorOrAnimatedFormat(taskParams.output_format)
       ? createTransparentOutputMeta(taskPrompt)
@@ -1906,6 +2018,7 @@ export async function submitTask(options: { allowFullMask?: boolean; useCurrentA
       createdAt: Date.now(),
       finishedAt: null,
       elapsed: null,
+      ...(targetProjectId !== DEFAULT_PROJECT_ID ? { projectId: targetProjectId } : {}),
       ...favoritePatch,
     }
 
@@ -2923,6 +3036,7 @@ async function executeAgentRound(
         return existingTask.id
       }
 
+      const conversationProjectId = getItemProjectId(useStore.getState().agentConversations.find((c) => c.id === conversationId))
       const task: TaskRecord = {
         id: genId(),
         prompt: taskPrompt,
@@ -2942,6 +3056,7 @@ async function executeAgentRound(
         createdAt: options.createdAt ?? Date.now(),
         finishedAt: null,
         elapsed: null,
+        ...(conversationProjectId !== DEFAULT_PROJECT_ID ? { projectId: conversationProjectId } : {}),
         sourceMode: 'agent',
         agentConversationId: conversationId,
         agentRoundId: roundId,
@@ -3541,6 +3656,9 @@ async function executeAgentRound(
           createdAt: startedAt,
           finishedAt: Date.now(),
           elapsed: Date.now() - startedAt,
+          ...(getItemProjectId(useStore.getState().agentConversations.find((c) => c.id === conversationId)) !== DEFAULT_PROJECT_ID
+            ? { projectId: getItemProjectId(useStore.getState().agentConversations.find((c) => c.id === conversationId)) }
+            : {}),
           sourceMode: 'agent',
           agentConversationId: conversationId,
           agentRoundId: roundId,
@@ -4051,31 +4169,162 @@ async function executeTask(taskId: string) {
 }
 
 export function updateTaskInStore(taskId: string, patch: Partial<TaskRecord>) {
-  const { tasks, setTasks, defaultFavoriteCollectionId } = useStore.getState()
-  const updated = tasks.map((t) =>
-    t.id === taskId ? { ...t, ...normalizeFavoritePatch(t, patch, defaultFavoriteCollectionId) } : t,
-  )
+  const state = useStore.getState()
+  const { tasks, setTasks } = state
+  const updated = tasks.map((t) => {
+    if (t.id !== taskId) return t
+    const defaultCollectionId = getProjectDefaultFavoriteCollectionId(
+      state.favoriteCollections,
+      getItemProjectId(t),
+      state.defaultFavoriteCollectionId,
+      state.defaultFavoriteCollectionIdByProject,
+    )
+    return { ...t, ...normalizeFavoritePatch(t, patch, defaultCollectionId) }
+  })
   const task = updated.find((t) => t.id === taskId)
   setTasks(updated)
   maybeOpenSupportPrompt(tasks, updated, taskId)
   if (task) putTask(task)
 }
 
-export function createFavoriteCollection(name: string) {
-  const normalizedName = normalizeFavoriteCollectionName(name)
+export function createProject(name: string, options?: { id?: string; activate?: boolean; silent?: boolean }) {
+  const normalizedName = normalizeProjectName(name)
   if (!normalizedName) return null
   if (Array.from(normalizedName).length > 60) {
-    useStore.getState().showToast('收藏夹名称最多 60 个字符', 'error')
+    if (!options?.silent) useStore.getState().showToast('项目名称最多 60 个字符', 'error')
     return null
   }
   const state = useStore.getState()
-  const existing = state.favoriteCollections.find((collection) => collection.name === normalizedName)
+  const customId = typeof options?.id === 'string' ? options.id.trim() : ''
+  if (customId) {
+    if (!isValidProjectId(customId)) {
+      if (!options?.silent) useStore.getState().showToast('项目 ID 只能包含字母、数字、下划线和连字符（最多 64 位）', 'error')
+      return null
+    }
+    const existingById = state.projects.find((p) => p.id === customId)
+    if (existingById) return existingById
+  }
+  const now = Date.now()
+  const id = customId || `proj_${genId()}`
+  const project: ProjectItem = { id, name: normalizedName, createdAt: now, updatedAt: now }
+  const defaultCollection = createProjectDefaultCollection(id, now)
+  const projects = [...state.projects, project]
+  const favoriteCollections = [...state.favoriteCollections, defaultCollection]
+  useStore.setState({
+    projects,
+    favoriteCollections,
+    defaultFavoriteCollectionIdByProject: {
+      ...state.defaultFavoriteCollectionIdByProject,
+      [id]: defaultCollection.id,
+    },
+  })
+  if (options?.activate !== false) {
+    useStore.getState().setActiveProjectId(id)
+  }
+  if (!options?.silent) useStore.getState().showToast(`已创建项目「${normalizedName}」`, 'success')
+  return project
+}
+
+export function renameProject(projectId: string, name: string, options?: { silent?: boolean }) {
+  const normalizedName = normalizeProjectName(name)
+  if (!normalizedName) return false
+  if (Array.from(normalizedName).length > 60) {
+    if (!options?.silent) useStore.getState().showToast('项目名称最多 60 个字符', 'error')
+    return false
+  }
+  const state = useStore.getState()
+  if (!state.projects.some((p) => p.id === projectId)) return false
+  useStore.setState({
+    projects: state.projects.map((p) => p.id === projectId ? { ...p, name: normalizedName, updatedAt: Date.now() } : p),
+  })
+  if (!options?.silent) useStore.getState().showToast('项目名称已更新', 'success')
+  return true
+}
+
+export async function deleteProject(projectId: string, deleteData = false, options?: { silent?: boolean }) {
+  const state = useStore.getState()
+  if (projectId === DEFAULT_PROJECT_ID) {
+    if (!options?.silent) state.showToast('默认项目不能删除', 'error')
+    return false
+  }
+  const project = state.projects.find((p) => p.id === projectId)
+  if (!project) return false
+
+  const plan = getProjectDeletionPlan(state.tasks, state.agentConversations, state.favoriteCollections, projectId, deleteData)
+  const nextProjects = state.projects.filter((p) => p.id !== projectId)
+  const nextByProject = { ...state.defaultFavoriteCollectionIdByProject }
+  delete nextByProject[projectId]
+  const ensured = ensureProjectCollections(nextProjects, plan.remainingCollections, state.defaultFavoriteCollectionId, nextByProject)
+
+  for (const conversationId of plan.conversationIdsToDelete) {
+    const conversation = state.agentConversations.find((c) => c.id === conversationId)
+    preparingAgentConversations.delete(conversationId)
+    queuedAgentRecoveries.delete(conversationId)
+    if (conversation) {
+      for (const round of conversation.rounds) {
+        agentRoundControllers.get(getAgentRoundControllerKey(conversationId, round.id))?.abort()
+      }
+    }
+  }
+
+  const nextActiveProjectId = state.activeProjectId === projectId ? DEFAULT_PROJECT_ID : state.activeProjectId
+  const activeConversationDeleted = state.activeAgentConversationId && plan.conversationIdsToDelete.includes(state.activeAgentConversationId)
+  useStore.setState({
+    projects: nextProjects,
+    activeProjectId: nextActiveProjectId,
+    favoriteCollections: ensured.collections,
+    defaultFavoriteCollectionId: ensured.defaultFavoriteCollectionId,
+    defaultFavoriteCollectionIdByProject: ensured.defaultFavoriteCollectionIdByProject,
+    agentConversations: plan.updatedConversations,
+    ...(state.activeProjectId === projectId ? {
+      activeFavoriteCollectionId: null,
+      selectedTaskIds: [],
+      selectedFavoriteCollectionIds: [],
+    } : {}),
+    ...(activeConversationDeleted ? { activeAgentConversationId: null, agentEditingRoundId: null } : {}),
+  })
+
+  if (plan.tasksToMove.length) {
+    const movedMap = new Map(plan.tasksToMove.map((t) => [t.id, t]))
+    const updatedTasks = useStore.getState().tasks.map((t) => movedMap.get(t.id) ?? t)
+    useStore.getState().setTasks(updatedTasks)
+    await Promise.all(plan.tasksToMove.map((t) => putTask(t)))
+  }
+  if (plan.taskIdsToDelete.length) {
+    await removeMultipleTasks(plan.taskIdsToDelete)
+  }
+  if (!options?.silent) useStore.getState().showToast(`已删除项目「${project.name}」`, 'success')
+  return true
+}
+
+export function createFavoriteCollection(name: string, projectId?: string, options?: { silent?: boolean }) {
+  const normalizedName = normalizeFavoriteCollectionName(name)
+  if (!normalizedName) return null
+  if (Array.from(normalizedName).length > 60) {
+    if (!options?.silent) useStore.getState().showToast('收藏夹名称最多 60 个字符', 'error')
+    return null
+  }
+  const state = useStore.getState()
+  const targetProjectId = projectId ?? state.activeProjectId
+  const scoped = getProjectCollections(state.favoriteCollections, targetProjectId)
+  const existing = scoped.find((collection) => collection.name === normalizedName)
   if (existing) return existing
   const now = Date.now()
-  const collection: FavoriteCollection = { id: genId(), name: normalizedName, createdAt: now, updatedAt: now }
+  const collection: FavoriteCollection = {
+    id: genId(),
+    name: normalizedName,
+    ...(targetProjectId !== DEFAULT_PROJECT_ID ? { projectId: targetProjectId } : {}),
+    createdAt: now,
+    updatedAt: now,
+  }
   state.setFavoriteCollections([...state.favoriteCollections, collection])
-  state.showToast(`已创建收藏夹「${normalizedName}」`, 'success')
+  if (!options?.silent) state.showToast(`已创建收藏夹「${normalizedName}」`, 'success')
   return collection
+}
+
+export function reorderFavoriteCollections(projectId: string, orderedProjectCollections: FavoriteCollection[]) {
+  const state = useStore.getState()
+  state.setFavoriteCollections(reorderProjectCollections(state.favoriteCollections, projectId, orderedProjectCollections))
 }
 
 export function renameFavoriteCollection(collectionId: string, name: string) {
@@ -4096,12 +4345,19 @@ export async function updateTasksFavoriteCollections(taskIds: string[], collecti
   const ids = normalizeFavoriteCollectionIds(collectionIds)
   const uniqueTaskIds = Array.from(new Set(taskIds)).filter(Boolean)
   if (!uniqueTaskIds.length) return
-  const { tasks, setTasks, clearSelection, showToast, defaultFavoriteCollectionId } = useStore.getState()
+  const state = useStore.getState()
+  const { tasks, setTasks, clearSelection, showToast } = state
   const idSet = new Set(uniqueTaskIds)
   const changedTaskIds = new Set<string>()
   const updated = tasks.map((task) => {
     if (!idSet.has(task.id)) return task
-    if (sameFavoriteCollectionIds(getTaskFavoriteCollectionIds(task, defaultFavoriteCollectionId), ids)) return task
+    const defaultCollectionId = getProjectDefaultFavoriteCollectionId(
+      state.favoriteCollections,
+      getItemProjectId(task),
+      state.defaultFavoriteCollectionId,
+      state.defaultFavoriteCollectionIdByProject,
+    )
+    if (sameFavoriteCollectionIds(getTaskFavoriteCollectionIds(task, defaultCollectionId), ids)) return task
     changedTaskIds.add(task.id)
     return { ...task, favoriteCollectionIds: ids, isFavorite: ids.length > 0 }
   })
@@ -4118,21 +4374,36 @@ export async function updateTasksFavoriteCollections(taskIds: string[], collecti
 export async function deleteFavoriteCollection(collectionId: string, deleteTasks = false) {
   const state = useStore.getState()
   const collection = state.favoriteCollections.find((item) => item.id === collectionId)
+  if (!collection) return
+  const projectId = getItemProjectId(collection)
+  const projectCollections = getProjectCollections(state.favoriteCollections, projectId)
+  const projectDefaultCollectionId = getProjectDefaultFavoriteCollectionId(
+    state.favoriteCollections,
+    projectId,
+    state.defaultFavoriteCollectionId,
+    state.defaultFavoriteCollectionIdByProject,
+  )
+  const projectTasks = state.tasks.filter((task) => getItemProjectId(task) === projectId)
   const result = deleteFavoriteCollectionState({
-    collections: state.favoriteCollections,
-    defaultFavoriteCollectionId: state.defaultFavoriteCollectionId,
+    collections: projectCollections,
+    defaultFavoriteCollectionId: projectDefaultCollectionId,
     activeFavoriteCollectionId: state.activeFavoriteCollectionId,
     selectedFavoriteCollectionIds: state.selectedFavoriteCollectionIds,
     selectedTaskIds: state.selectedTaskIds,
-    tasks: state.tasks,
+    tasks: projectTasks,
     collectionId,
     deleteTasks,
   })
-  if (!collection || !result) return
+  if (!result) return
 
+  const otherCollections = state.favoriteCollections.filter((item) => getItemProjectId(item) !== projectId)
   useStore.setState({
-    favoriteCollections: result.collections,
-    defaultFavoriteCollectionId: result.defaultFavoriteCollectionId,
+    favoriteCollections: [...otherCollections, ...result.collections],
+    defaultFavoriteCollectionIdByProject: {
+      ...state.defaultFavoriteCollectionIdByProject,
+      [projectId]: result.defaultFavoriteCollectionId,
+    },
+    ...(projectId === DEFAULT_PROJECT_ID ? { defaultFavoriteCollectionId: result.defaultFavoriteCollectionId } : {}),
     activeFavoriteCollectionId: result.activeFavoriteCollectionId,
     selectedFavoriteCollectionIds: result.selectedFavoriteCollectionIds,
     selectedTaskIds: result.selectedTaskIds,
@@ -4179,11 +4450,25 @@ export async function retryTask(task: TaskRecord) {
   )
   const taskId = overwrite ? source.id : genId()
   const startedAt = Date.now()
+  const sourceProjectId = getItemProjectId(source)
+  const sourceProjectCollections = getProjectCollections(state.favoriteCollections, sourceProjectId)
+  const sourceDefaultCollectionId = getProjectDefaultFavoriteCollectionId(
+    state.favoriteCollections,
+    sourceProjectId,
+    state.defaultFavoriteCollectionId,
+    state.defaultFavoriteCollectionIdByProject,
+  )
   const favoritePatch = !overwrite && settings.saveTasksToActiveFavoriteCollection && state.appMode === 'gallery'
-    ? getNewTaskFavoritePatch(state, getTaskFavoriteCollectionIds(source, state.defaultFavoriteCollectionId))
+    ? getNewTaskFavoritePatch({
+      filterFavorite: state.filterFavorite,
+      activeFavoriteCollectionId: state.activeFavoriteCollectionId,
+      favoriteCollections: sourceProjectCollections,
+      defaultFavoriteCollectionId: sourceDefaultCollectionId,
+    }, getTaskFavoriteCollectionIds(source, sourceDefaultCollectionId))
     : null
   const newTask: TaskRecord = {
     ...(overwrite ? source : {}),
+    ...(sourceProjectId !== DEFAULT_PROJECT_ID ? { projectId: sourceProjectId } : {}),
     ...favoritePatch,
     id: taskId,
     prompt: source.prompt,
@@ -4797,7 +5082,7 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
     if (options.exportTasks && hasActiveDataOperations(state.tasks, state.agentConversations)) throw new Error('有任务正在进行，完成或停止后再导出。')
     const tasks = options.exportTasks ? await getAllTasks() : []
     const imageIds = options.exportTasks ? await getAllImageIds() : []
-    const { settings, agentConversations, favoriteCollections, defaultFavoriteCollectionId } = state
+    const { settings, agentConversations, favoriteCollections, defaultFavoriteCollectionId, projects, defaultFavoriteCollectionIdByProject } = state
     const exportedAt = Date.now()
     const params = {
       options,
@@ -4806,8 +5091,10 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
       tasks,
       imageTasks: tasks,
       imageSourceUrls: state.imageSourceUrls,
+      projects,
       favoriteCollections,
       defaultFavoriteCollectionId,
+      defaultFavoriteCollectionIdByProject,
       agentConversations: options.exportTasks ? getPersistableAgentConversations(agentConversations) : [],
     }
     // 进度回调中检查取消，逐张读取时也能及时中断
@@ -5006,20 +5293,45 @@ export async function importData(input: File | File[], options: ImportOptions = 
 
       const tasks = await getAllTasks()
       const state = useStore.getState()
+      const importedProjects = selected.flatMap((part) => part.manifest.projects ?? [])
       const importedFavoriteCollections = selected.flatMap((part) => part.manifest.favoriteCollections ?? [])
+      const mergedProjects = mergeProjects(state.projects, importedProjects, [
+        ...tasks.map((task) => getItemProjectId(task)),
+        ...importedAgentConversations.map((conversation) => getItemProjectId(conversation)),
+        ...importedFavoriteCollections.map((collection) => getItemProjectId(collection)),
+      ])
       const mergedFavorites = mergeFavoriteCollections(state.favoriteCollections, importedFavoriteCollections)
       const favoriteCollections = mergedFavorites.collections
       const importedDefaultFavoriteCollectionId = selected
         .map((part) => part.manifest.defaultFavoriteCollectionId)
         .find((id) => id != null && favoriteCollections.some((collection) => collection.id === id))
+      const importedExplicitByProject = selected.reduce<Record<string, string | null>>(
+        (acc, part) => ({ ...acc, ...normalizeDefaultFavoriteCollectionIdByProject(part.manifest.defaultFavoriteCollectionIdByProject) }),
+        {},
+      )
       const defaultFavoriteCollectionId = mergedFavorites.importedCollections.length
         ? resolveDefaultFavoriteCollectionId(favoriteCollections, importedDefaultFavoriteCollectionId)
         : state.defaultFavoriteCollectionId
+      const importedByProject: Record<string, string | null> = {
+        ...state.defaultFavoriteCollectionIdByProject,
+        ...importedExplicitByProject,
+        ...(mergedFavorites.importedCollections.length && !Object.prototype.hasOwnProperty.call(importedExplicitByProject, DEFAULT_PROJECT_ID)
+          ? { [DEFAULT_PROJECT_ID]: defaultFavoriteCollectionId }
+          : {}),
+      }
       const normalizedFavorites = normalizeLoadedFavoriteState(tasks, favoriteCollections, defaultFavoriteCollectionId)
+      const ensuredProjects = ensureProjectCollections(
+        mergedProjects,
+        normalizedFavorites.collections,
+        normalizedFavorites.defaultFavoriteCollectionId,
+        importedByProject,
+      )
       useStore.setState({
         tasks: normalizedFavorites.tasks,
-        favoriteCollections: normalizedFavorites.collections,
-        defaultFavoriteCollectionId: normalizedFavorites.defaultFavoriteCollectionId,
+        projects: mergedProjects,
+        favoriteCollections: ensuredProjects.collections,
+        defaultFavoriteCollectionId: ensuredProjects.defaultFavoriteCollectionId,
+        defaultFavoriteCollectionIdByProject: ensuredProjects.defaultFavoriteCollectionIdByProject,
       })
       if (normalizedFavorites.changed) await Promise.all(normalizedFavorites.tasks.map((task) => putTask(task)))
       const normalizedAgentConversations = normalizeAgentConversations(importedAgentConversations)

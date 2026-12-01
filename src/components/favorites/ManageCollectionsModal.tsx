@@ -6,23 +6,25 @@ import {
   createFavoriteCollection,
   deleteFavoriteCollection,
   renameFavoriteCollection,
+  reorderFavoriteCollections,
   useStore,
 } from '../../store'
 import { getTaskFavoriteCollectionIds } from '../../lib/favoriteState'
 import { useCloseOnEscape } from '../../hooks/useCloseOnEscape'
 import { usePreventBackgroundScroll } from '../../hooks/usePreventBackgroundScroll'
+import { useProjectDefaultFavoriteCollectionId, useProjectFavoriteCollections, useVisibleTasks } from '../../hooks/usePrivacyMode'
 import { TooltipButton as FavoriteActionButton } from '../TooltipButton'
 import { CloseIcon, DragHandleIcon, EditIcon, FavoriteIcon, TrashIcon } from '../icons'
 
 export function ManageCollectionsModal() {
   const open = useStore((s) => s.isManageCollectionsModalOpen)
   const closeManage = useStore((s) => s.closeManageCollectionsModal)
-  const collections = useStore((s) => s.favoriteCollections)
-  const defaultFavoriteCollectionId = useStore((s) => s.defaultFavoriteCollectionId)
+  const activeProjectId = useStore((s) => s.activeProjectId)
+  const collections = useProjectFavoriteCollections()
+  const defaultFavoriteCollectionId = useProjectDefaultFavoriteCollectionId()
   const setDefaultFavoriteCollectionId = useStore((s) => s.setDefaultFavoriteCollectionId)
-  const setFavoriteCollections = useStore((s) => s.setFavoriteCollections)
   const setConfirmDialog = useStore((s) => s.setConfirmDialog)
-  const tasks = useStore((s) => s.tasks)
+  const tasks = useVisibleTasks()
   
   const [draft, setDraft] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -203,7 +205,7 @@ export function ManageCollectionsModal() {
         if (sourceIndex < targetIndex) newTargetIndex--
 
         newCollections.splice(newTargetIndex, 0, removed)
-        setFavoriteCollections(newCollections)
+        reorderFavoriteCollections(activeProjectId, newCollections)
       }
     }
     handleDragEnd()
@@ -227,7 +229,7 @@ export function ManageCollectionsModal() {
     if (sourceIndex < targetIndex) newTargetIndex--
 
     newCollections.splice(newTargetIndex, 0, removed)
-    setFavoriteCollections(newCollections)
+    reorderFavoriteCollections(activeProjectId, newCollections)
     handleDragEnd()
   }
 

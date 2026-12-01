@@ -1,6 +1,6 @@
 ---
 name: gpt-image-playground
-description: Generate and edit images with the user's GPT Image Playground app on this Windows PC through its `gpt-image-playground` CLI, and read or change everything in the app's settings (API profiles and keys, models, providers, custom providers, image parameters, batch prompts, proxy and other preferences). Use when the user asks to draw, generate, edit or restyle an image, e.g. "画一张……", "生成一张图", "把这张图改成……", "用 GPT Image Playground 出图", or to look up past results in its history; also when they want to add or switch an API profile, set an API key, change the model, size, quality or other parameters, or configure a custom image API provider in the app.
+description: Generate and edit images with the user's GPT Image Playground app on this Windows PC through its `gpt-image-playground` CLI, organize assets across projects and favorite collections, and read or change everything in the app's settings (API profiles and keys, models, providers, custom providers, image parameters, batch prompts, proxy and other preferences). Use when the user asks to draw, generate, edit or restyle an image, e.g. "画一张……", "生成一张图", "把这张图改成……", "用 GPT Image Playground 出图", to manage projects or collections, or to look up past results in its history; also when they want to add or switch an API profile, set an API key, change the model, size, quality or other parameters, or configure a custom image API provider in the app.
 ---
 
 # 用 GPT Image Playground 生图与修改设置
@@ -12,6 +12,14 @@ GPT Image Playground 是用户电脑上的生图应用。它的 CLI `gpt-image-p
 - 安装时勾选了“添加到 PATH”可以直接调用，否则写完整路径，默认是 `%LOCALAPPDATA%\GPT Image Playground\bin\gpt-image-playground.exe`。参数与 JSON 字段见 [references/cli.md](references/cli.md)。
 - 应用需要保持打开。提示应用没有运行时，请用户打开后再试。
 
+## 项目与收藏夹归类
+
+应用支持多项目（每个项目拥有独立的任务、Agent 对话和收藏夹）以及项目内的收藏夹分类：
+
+- 先用 `project list --json` 查看全部项目及当前项目；用 `project create <名称> [--id <项目 ID>] [--use]` 新建项目，`project use <项目 ID 或名称>` 切换界面当前项目。
+- 用 `collection list [--project <项目>] --json` 查看项目下的收藏夹；用 `collection create <名称> [--project <项目>]` 新建收藏夹。
+- 生图时强烈建议带上 `--project <项目>`（不传则归入当前项目，项目需已存在）和 `--collection <收藏夹>`（可重复；目标项目下不存在时自动新建并归入），方便按项目和模块整理素材。
+
 ## 生图
 
 先用 `parameters --json` 查看当前配置和模型的参数面板：当前值、可选值、数值范围和禁用原因。可用参数会随是否带参考图及输出格式变化：准备带参考图生成时，加 `--with-images`；准备使用其他输出格式时，加 `--format <格式>`。按这些条件下返回的可用选项选择参数。
@@ -19,9 +27,9 @@ GPT Image Playground 是用户电脑上的生图应用。它的 CLI `gpt-image-p
 命令写法示例：
 
 ```
-gpt-image-playground generate 一只趴在键盘上的橘猫
+gpt-image-playground generate 一只趴在键盘上的橘猫 --project game-rpg --collection 宠物图标
 gpt-image-playground generate 把背景换成海边 --image D:\图片\猫.png --size 1536x1024
-gpt-image-playground generate --prompt 春天的森林 --prompt 冬天的森林 -n 2
+gpt-image-playground generate --prompt 春天的森林 --prompt 冬天的森林 -n 2 --collection 场景概念
 gpt-image-playground generate 一片海滩 --aspect-ratio 16:9 --resolution 2K
 ```
 
@@ -37,7 +45,7 @@ gpt-image-playground generate 一片海滩 --aspect-ratio 16:9 --resolution 2K
 
 ## 历史记录
 
-- `history` 按时间倒序列出任务，包括任务 ID、提示词、参数、图片 ID 和图片路径；`history <任务 ID>…` 只看这几个任务。
+- `history` 默认按时间倒序列出**当前项目**的任务，包括任务 ID、所属项目、收藏夹、提示词、参数、图片 ID 和图片路径；可用 `--project <项目>`、`--collection <收藏夹>` 或 `--all-projects` 筛选；`history <任务 ID>…` 只看这几个任务。
 - `params` 是请求参数；`outputs` 列出每项结果的序号，成功项包含真实宽高及推算出的比例和档位，失败项包含错误信息。图片尺寸无法读取时，尺寸字段为 `null`。
 - `image <图片 ID 或任务 ID>` 输出图片的路径。
 - 用户要求单独删除结果时，先用 `history` 查看当前序号，再执行 `result delete <任务 ID> <结果序号>`。只支持已完成任务，最后一项不能单独删除；删除后重新读取序号。

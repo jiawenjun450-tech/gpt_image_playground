@@ -10,8 +10,10 @@ import { dismissAllTooltips } from '../lib/tooltipDismiss'
 import ViewportTooltip from './ViewportTooltip'
 import HelpModal from './HelpModal'
 import HistoryModal from './HistoryModal'
+import ProjectSwitcher from './ProjectSwitcher'
+import { useVisibleAgentConversations } from '../hooks/usePrivacyMode'
 import { useFavoriteCollectionTitle } from './FavoriteCollections'
-import { DesktopDownloadIcon, EditIcon, HelpCircleIcon, HistoryIcon, InstallIcon, SettingsIcon } from './icons'
+import { DesktopDownloadIcon, EditIcon, HelpCircleIcon, HistoryIcon, InstallIcon, RefreshIcon, SettingsIcon } from './icons'
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>
@@ -33,7 +35,7 @@ export default function Header() {
   const setShowSettings = useStore((s) => s.setShowSettings)
   const setConfirmDialog = useStore((s) => s.setConfirmDialog)
   const agentMobileHeaderVisible = useStore((s) => s.agentMobileHeaderVisible)
-  const agentConversations = useStore((s) => s.agentConversations)
+  const agentConversations = useVisibleAgentConversations()
   const activeAgentConversationId = useStore((s) => s.activeAgentConversationId)
   const filterFavorite = useStore((s) => s.filterFavorite)
   const activeFavoriteCollectionId = useStore((s) => s.activeFavoriteCollectionId)
@@ -113,6 +115,7 @@ export default function Header() {
 
   const installTooltip = useTooltip()
   const clientTooltip = useTooltip()
+  const updateTooltip = useTooltip()
   const helpTooltip = useTooltip()
   const settingsTooltip = useTooltip()
 
@@ -213,6 +216,7 @@ export default function Header() {
                 </button>
               )}
             </h1>
+            <ProjectSwitcher />
             {appMode === 'agent' && <div className="hidden sm:flex items-center gap-1 relative">
               <button
                 ref={historyButtonRef}
@@ -319,6 +323,27 @@ export default function Header() {
                 </a>
                 <ViewportTooltip visible={clientTooltip.visible} className="whitespace-nowrap">
                   下载客户端
+                </ViewportTooltip>
+              </div>
+            )}
+            {isTauri && (
+              <div
+                className="relative"
+                {...updateTooltip.handlers}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissAllTooltips()
+                    setUpdateModalOpen(true)
+                  }}
+                  className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-900 transition-colors"
+                  aria-label="检查更新"
+                >
+                  <RefreshIcon className="w-5 h-5 text-gray-600 dark:text-gray-400" />
+                </button>
+                <ViewportTooltip visible={updateTooltip.visible} className="whitespace-nowrap">
+                  检查更新
                 </ViewportTooltip>
               </div>
             )}

@@ -23,7 +23,7 @@ import { collectAgentRoundOutputImageSlots } from '../lib/agentImageReferences'
 import { ALL_FAVORITES_COLLECTION_ID, getTaskFavoriteCollectionIds } from '../lib/favoriteState'
 import { getContentEditableCursor, getContentEditablePlainText, getContentEditableSelection, getMentionTagHtml, setContentEditableCursor, setContentEditableSelection, syncMentionTagSelection } from '../lib/contentEditableMentions'
 import { useHintTooltip } from '../hooks/useHintTooltip'
-import { useVisibleTasks } from '../hooks/usePrivacyMode'
+import { useProjectDefaultFavoriteCollectionId, useProjectFavoriteCollections, useVisibleTasks } from '../hooks/usePrivacyMode'
 import { downloadImageEntriesAsZip, downloadImageIds, formatExportFileTime, getDownloadErrorMessage, getTaskOutputImageZipEntries, withSaveLocation } from '../lib/downloadImages'
 import { pickSaveDir } from '../lib/saveFile'
 import { isTauri } from '../lib/platform'
@@ -122,8 +122,8 @@ export default function InputBar() {
   const setSelectedFavoriteCollectionIds = useStore((s) => s.setSelectedFavoriteCollectionIds)
   const clearFavoriteCollectionSelection = useStore((s) => s.clearFavoriteCollectionSelection)
   const tasks = useVisibleTasks()
-  const favoriteCollections = useStore((s) => s.favoriteCollections)
-  const defaultFavoriteCollectionId = useStore((s) => s.defaultFavoriteCollectionId)
+  const favoriteCollections = useProjectFavoriteCollections()
+  const defaultFavoriteCollectionId = useProjectDefaultFavoriteCollectionId()
   const agentConversations = useStore((s) => s.agentConversations)
   const activeAgentConversationId = useStore((s) => s.activeAgentConversationId)
   const agentEditingRoundId = useStore((s) => s.agentEditingRoundId)

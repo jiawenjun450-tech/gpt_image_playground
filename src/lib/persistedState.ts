@@ -1,7 +1,8 @@
-import { GIF_FRAME_COUNT_RANGE, GIF_FRAME_DURATION_RANGE, IMAGE_COMPLEXITIES, OUTPUT_FORMATS, type AgentConversation, type AgentInputDraft, type AppMode, type AppSettings, type FavoriteCollection, type InputImage, type MaskDraft, type PresetConfig, type TaskParams } from '../types'
+import { GIF_FRAME_COUNT_RANGE, GIF_FRAME_DURATION_RANGE, IMAGE_COMPLEXITIES, OUTPUT_FORMATS, type AgentConversation, type AgentInputDraft, type AppMode, type AppSettings, type FavoriteCollection, type InputImage, type MaskDraft, type PresetConfig, type ProjectItem, type TaskParams } from '../types'
 import { normalizePresetAgent, normalizeSettings } from './apiProfiles'
 import { normalizeAgentConversations } from './agentConversationState'
-import { ensureDefaultFavoriteCollection, normalizeFavoriteCollections, resolveDefaultFavoriteCollectionId } from './favoriteState'
+import { ensureDefaultFavoriteCollection, normalizeFavoriteCollections } from './favoriteState'
+import { ensureProjectCollections, normalizeDefaultFavoriteCollectionIdByProject, normalizeProjects, resolveActiveProjectId } from './projectState'
 import { cleanStaleAgentInputDrafts, getPersistableAgentInputDrafts, isEmptyAgentInputDraft, normalizeAgentInputDraft, normalizeAgentInputDrafts, normalizeAgentInputDraftsByKey, saveGalleryInputDraft } from './inputDraftState'
 import { getPersistableAgentConversations, stripPersistedAgentConversations } from './agentResponseState'
 import { isHttpUrl } from './imageApiShared'
@@ -25,6 +26,9 @@ export interface PersistedAppState {
   agentAssetPanelCollapsed: boolean
   favoriteCollections: FavoriteCollection[]
   defaultFavoriteCollectionId: string | null
+  projects?: ProjectItem[]
+  activeProjectId?: string
+  defaultFavoriteCollectionIdByProject?: Record<string, string | null>
   supportPromptDismissed: boolean
   supportPromptOpen: boolean
   supportPromptSkippedForImportedData: boolean
@@ -41,7 +45,7 @@ type PersistedStateSource = Omit<PersistedAppState, 'prompt' | 'inputImages' | '
 
 type PersistedStateFallback = Pick<
   PersistedAppState,
-  'settings' | 'params' | 'dismissedPresetProfileIds' | 'dismissedPresetProviderIds' | 'dismissedCodexCliPrompts' | 'favoriteCollections' | 'defaultFavoriteCollectionId'
+  'settings' | 'params' | 'dismissedPresetProfileIds' | 'dismissedPresetProviderIds' | 'dismissedCodexCliPrompts' | 'favoriteCollections' | 'defaultFavoriteCollectionId' | 'projects' | 'activeProjectId' | 'defaultFavoriteCollectionIdByProject'
 > & {
   agentConversations: AgentConversation[]
 }
@@ -50,6 +54,9 @@ export type NormalizedPersistedAppState = PersistedAppState & {
   previousPresetConfig: PresetConfig | null
   dismissedPresetProfileIds: string[]
   dismissedPresetProviderIds: string[]
+  projects: ProjectItem[]
+  activeProjectId: string
+  defaultFavoriteCollectionIdByProject: Record<string, string | null>
   prompt: string
   inputImages: InputImage[]
   maskDraft: MaskDraft | null
@@ -139,6 +146,9 @@ export function createPersistedState(state: PersistedStateSource, includeLegacyA
     agentAssetPanelCollapsed: state.agentAssetPanelCollapsed,
     favoriteCollections: state.favoriteCollections,
     defaultFavoriteCollectionId: state.defaultFavoriteCollectionId,
+    ...(state.projects ? { projects: state.projects } : {}),
+    ...(state.activeProjectId ? { activeProjectId: state.activeProjectId } : {}),
+    ...(state.defaultFavoriteCollectionIdByProject ? { defaultFavoriteCollectionIdByProject: state.defaultFavoriteCollectionIdByProject } : {}),
     supportPromptDismissed: state.supportPromptDismissed,
     supportPromptOpen: state.supportPromptOpen,
     supportPromptSkippedForImportedData: state.supportPromptSkippedForImportedData,
@@ -201,12 +211,18 @@ export function normalizePersistedState(
     : cleanedAgentInputDrafts
   const activeDraft = appMode === 'gallery' ? galleryInputDraft
     : activeAgentConversationId ? agentInputDrafts[activeAgentConversationId] : legacyInputDraft
-  const favoriteCollections = Array.isArray(persistedState.favoriteCollections)
+  const projects = normalizeProjects(persistedState.projects ?? fallback.projects, now)
+  const activeProjectId = resolveActiveProjectId(projects, persistedState.activeProjectId ?? fallback.activeProjectId)
+  const rawFavoriteCollections = Array.isArray(persistedState.favoriteCollections)
     ? ensureDefaultFavoriteCollection(normalizeFavoriteCollections(persistedState.favoriteCollections, now), now)
     : fallback.favoriteCollections
   const preferredDefaultFavoriteCollectionId = persistedState.defaultFavoriteCollectionId === null || typeof persistedState.defaultFavoriteCollectionId === 'string'
     ? persistedState.defaultFavoriteCollectionId
     : fallback.defaultFavoriteCollectionId
+  const preferredByProject = persistedState.defaultFavoriteCollectionIdByProject !== undefined
+    ? normalizeDefaultFavoriteCollectionIdByProject(persistedState.defaultFavoriteCollectionIdByProject)
+    : normalizeDefaultFavoriteCollectionIdByProject(fallback.defaultFavoriteCollectionIdByProject)
+  const ensuredFavorites = ensureProjectCollections(projects, rawFavoriteCollections, preferredDefaultFavoriteCollectionId, preferredByProject, now)
 
   return {
     state: {
@@ -224,8 +240,11 @@ export function normalizePersistedState(
       agentSidebarCollapsed: Boolean(persistedState.agentSidebarCollapsed),
       agentAssetTab: persistedState.agentAssetTab === 'references' ? 'references' : 'outputs',
       agentAssetPanelCollapsed: Boolean(persistedState.agentAssetPanelCollapsed),
-      favoriteCollections,
-      defaultFavoriteCollectionId: resolveDefaultFavoriteCollectionId(favoriteCollections, preferredDefaultFavoriteCollectionId),
+      projects,
+      activeProjectId,
+      favoriteCollections: ensuredFavorites.collections,
+      defaultFavoriteCollectionId: ensuredFavorites.defaultFavoriteCollectionId,
+      defaultFavoriteCollectionIdByProject: ensuredFavorites.defaultFavoriteCollectionIdByProject,
       supportPromptDismissed: Boolean(persistedState.supportPromptDismissed),
       supportPromptOpen: Boolean(persistedState.supportPromptOpen),
       supportPromptSkippedForImportedData: Boolean(persistedState.supportPromptSkippedForImportedData),

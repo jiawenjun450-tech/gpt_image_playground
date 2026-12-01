@@ -3,6 +3,7 @@ import { useStore } from '../store'
 import { getShortcutFromEvent } from '../lib/keyboardShortcut'
 import { getPageScroller } from '../lib/pageScroll'
 import { isPrivacyHiddenConversation, isPrivacyHiddenTask } from '../lib/privacyMode'
+import { getItemProjectId, getProjectCollections, getProjectDefaultFavoriteCollectionId } from '../lib/projectState'
 import { setUpdateModalOpen } from './useReleaseUpdates'
 
 // 设置中录制快捷键时不触发隐私模式
@@ -35,12 +36,37 @@ export function usePrivacyModeShortcut() {
 
 export function useVisibleTasks() {
   const tasks = useStore((s) => s.tasks)
+  const activeProjectId = useStore((s) => s.activeProjectId)
   const privacyMode = useStore((s) => s.privacyMode)
-  return useMemo(() => privacyMode ? tasks.filter((task) => !isPrivacyHiddenTask(privacyMode, task)) : tasks, [tasks, privacyMode])
+  return useMemo(() => tasks.filter((task) => (
+    getItemProjectId(task) === activeProjectId && !isPrivacyHiddenTask(privacyMode, task)
+  )), [tasks, activeProjectId, privacyMode])
 }
 
 export function useVisibleAgentConversations() {
   const conversations = useStore((s) => s.agentConversations)
+  const activeProjectId = useStore((s) => s.activeProjectId)
   const privacyMode = useStore((s) => s.privacyMode)
-  return useMemo(() => privacyMode ? conversations.filter((c) => !isPrivacyHiddenConversation(privacyMode, c)) : conversations, [conversations, privacyMode])
+  return useMemo(() => conversations.filter((c) => (
+    getItemProjectId(c) === activeProjectId && !isPrivacyHiddenConversation(privacyMode, c)
+  )), [conversations, activeProjectId, privacyMode])
+}
+
+export function useProjectFavoriteCollections(projectId?: string) {
+  const activeProjectId = useStore((s) => s.activeProjectId)
+  const collections = useStore((s) => s.favoriteCollections)
+  const targetProjectId = projectId ?? activeProjectId
+  return useMemo(() => getProjectCollections(collections, targetProjectId), [collections, targetProjectId])
+}
+
+export function useProjectDefaultFavoriteCollectionId(projectId?: string) {
+  const activeProjectId = useStore((s) => s.activeProjectId)
+  const collections = useStore((s) => s.favoriteCollections)
+  const legacyDefaultId = useStore((s) => s.defaultFavoriteCollectionId)
+  const byProject = useStore((s) => s.defaultFavoriteCollectionIdByProject)
+  const targetProjectId = projectId ?? activeProjectId
+  return useMemo(
+    () => getProjectDefaultFavoriteCollectionId(collections, targetProjectId, legacyDefaultId, byProject),
+    [collections, targetProjectId, legacyDefaultId, byProject],
+  )
 }

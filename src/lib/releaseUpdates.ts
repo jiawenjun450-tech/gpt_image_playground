@@ -1,4 +1,4 @@
-export const RELEASE_REPO = 'CookSleep/gpt_image_playground'
+export const RELEASE_REPO = 'jiawenjun450-tech/gpt_image_playground'
 export const RELEASES_PAGE_URL = `https://github.com/${RELEASE_REPO}/releases`
 export const LICENSE_URL = `https://github.com/${RELEASE_REPO}/blob/main/LICENSE`
 export const RELEASES_PER_PAGE = 10
@@ -14,6 +14,8 @@ export interface ReleaseInfo {
   body: string
   publishedAt: string
   url: string
+  /** Windows 安装包直链（从 Release assets 中匹配 .exe） */
+  downloadUrl?: string
 }
 
 export interface ReleaseCache {
@@ -41,18 +43,34 @@ export function compareVersions(a: string, b: string) {
   return 0
 }
 
+function pickWindowsDownloadUrl(assets: unknown): string | undefined {
+  if (!Array.isArray(assets)) return undefined
+  for (const asset of assets) {
+    if (!asset || typeof asset !== 'object') continue
+    const item = asset as Record<string, unknown>
+    const name = typeof item.name === 'string' ? item.name.toLowerCase() : ''
+    const url = typeof item.browser_download_url === 'string' ? item.browser_download_url : ''
+    if (name.endsWith('.exe') && url.startsWith('https://')) return url
+  }
+  return undefined
+}
+
 function normalizeRelease(raw: unknown): ReleaseInfo | null {
   if (!raw || typeof raw !== 'object') return null
   const record = raw as Record<string, unknown>
   if (record.draft === true || record.prerelease === true) return null
   const tag = typeof record.tag_name === 'string' ? record.tag_name.trim() : ''
   if (!tag) return null
+  const directUrl = typeof record.download_url === 'string' && record.download_url.startsWith('https://')
+    ? record.download_url
+    : pickWindowsDownloadUrl(record.assets)
   return {
     tag,
     version: tag.replace(/^v/i, ''),
     body: typeof record.body === 'string' ? record.body : '',
     publishedAt: typeof record.published_at === 'string' ? record.published_at : '',
     url: typeof record.html_url === 'string' && record.html_url.startsWith('https://') ? record.html_url : `${RELEASES_PAGE_URL}/tag/${encodeURIComponent(tag)}`,
+    ...(directUrl ? { downloadUrl: directUrl } : {}),
   }
 }
 
@@ -99,6 +117,7 @@ export function parseReleaseCache(raw: string | null): ReleaseCache | null {
       body: item?.body,
       published_at: item?.publishedAt,
       html_url: item?.url,
+      ...(item?.downloadUrl ? { download_url: item.downloadUrl } : {}),
     }))).releases
     return { fetchedAt: data.fetchedAt, pages: data.pages, hasMore: data.hasMore === true, releases }
   } catch {

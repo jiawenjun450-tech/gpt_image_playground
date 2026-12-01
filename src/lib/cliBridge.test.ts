@@ -1,18 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_PARAMS, type AppSettings, type TaskParams, type TaskRecord } from '../types'
+import { DEFAULT_PARAMS, type AppSettings, type FavoriteCollection, type ProjectItem, type TaskParams, type TaskRecord } from '../types'
 import { createDefaultOpenAIProfile, normalizeSettings } from './apiProfiles'
+import { DEFAULT_FAVORITE_COLLECTION_ID, createDefaultFavoriteCollection } from './favoriteState'
+import { DEFAULT_PROJECT_ID, createDefaultProject } from './projectState'
 import { normalizeParamsForSettings } from './paramCompatibility'
 import { fetchProviderModels } from './providerModels'
 import { installCliBridge } from './cliBridge'
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), submitTask: vi.fn(), dimensions: vi.fn(), removeTaskOutput: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(),
+  submitTask: vi.fn(),
+  dimensions: vi.fn(),
+  removeTaskOutput: vi.fn(),
+  createProject: vi.fn(),
+  renameProject: vi.fn(),
+  deleteProject: vi.fn(),
+  createFavoriteCollection: vi.fn(),
+}))
 let state: {
   settings: AppSettings
   params: TaskParams
   tasks: TaskRecord[]
+  projects: ProjectItem[]
+  activeProjectId: string
+  favoriteCollections: FavoriteCollection[]
+  defaultFavoriteCollectionId: string | null
+  defaultFavoriteCollectionIdByProject: Record<string, string | null>
   setParams: (patch: Partial<TaskParams>) => void
   setSettings: (settings: AppSettings) => void
   setReusedTaskApiProfile: () => void
+  setActiveProjectId: (projectId: string) => void
 }
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke, isTauri: () => false }))
@@ -26,6 +44,10 @@ vi.mock('../store', () => ({
   createInputImageFromFile: vi.fn(),
   waitForTaskSettled: vi.fn(),
   removeTaskOutput: mocks.removeTaskOutput,
+  createProject: mocks.createProject,
+  renameProject: mocks.renameProject,
+  deleteProject: mocks.deleteProject,
+  createFavoriteCollection: mocks.createFavoriteCollection,
 }))
 
 beforeEach(() => {
@@ -38,14 +60,40 @@ beforeEach(() => {
     settings: normalizeSettings({ profiles, activeProfileId: 'seedream' }),
     params: { ...DEFAULT_PARAMS },
     tasks: [],
+    projects: [createDefaultProject(1)],
+    activeProjectId: DEFAULT_PROJECT_ID,
+    favoriteCollections: [createDefaultFavoriteCollection(1)],
+    defaultFavoriteCollectionId: DEFAULT_FAVORITE_COLLECTION_ID,
+    defaultFavoriteCollectionIdByProject: { [DEFAULT_PROJECT_ID]: DEFAULT_FAVORITE_COLLECTION_ID },
     setParams: (patch) => { state.params = { ...state.params, ...patch } },
     setSettings: (settings) => { state.settings = settings },
     setReusedTaskApiProfile: vi.fn(),
+    setActiveProjectId: (projectId) => { state.activeProjectId = projectId },
   }
   mocks.invoke.mockResolvedValue(undefined)
   mocks.listen.mockResolvedValue(() => {})
   mocks.dimensions.mockResolvedValue(undefined)
   mocks.removeTaskOutput.mockResolvedValue(true)
+  mocks.createProject.mockImplementation((name: string, opts?: { id?: string; activate?: boolean }) => {
+    const project: ProjectItem = { id: opts?.id || `proj-${state.projects.length}`, name, createdAt: 10, updatedAt: 10 }
+    state.projects = [...state.projects, project]
+    if (opts?.activate) state.activeProjectId = project.id
+    return project
+  })
+  mocks.renameProject.mockImplementation((id: string, name: string) => {
+    state.projects = state.projects.map((p) => p.id === id ? { ...p, name } : p)
+    return true
+  })
+  mocks.deleteProject.mockImplementation(async (id: string) => {
+    state.projects = state.projects.filter((p) => p.id !== id)
+    if (state.activeProjectId === id) state.activeProjectId = DEFAULT_PROJECT_ID
+    return true
+  })
+  mocks.createFavoriteCollection.mockImplementation((name: string, projectId?: string) => {
+    const col: FavoriteCollection = { id: `col-${state.favoriteCollections.length}`, name, ...(projectId && projectId !== DEFAULT_PROJECT_ID ? { projectId } : {}), createdAt: 10, updatedAt: 10 }
+    state.favoriteCollections = [...state.favoriteCollections, col]
+    return col
+  })
   // 在提交入口截取参数，不执行真实生成请求。
   mocks.submitTask.mockResolvedValue([])
   installCliBridge()
@@ -374,5 +422,71 @@ describe('CLI 参考图数量校验', () => {
     expect(reply.error).toContain(`最多支持 ${limit} 张参考图`)
     expect(mocks.submitTask).not.toHaveBeenCalled()
     expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === 'cli_progress')).toBe(false)
+  })
+})
+
+describe('CLI 项目与收藏夹归类', () => {
+  it('支持列出、创建、切换、重命名与删除项目', async () => {
+    const created = await send('create_project', { name: '星穹 RPG', id: 'game-rpg', use: true })
+    expect(created.error).toBeUndefined()
+    expect(created.result.data).toMatchObject({ id: 'game-rpg', name: '星穹 RPG', active: true })
+
+    const listed = await send('list_projects', {})
+    expect(listed.result.data.active_project_id).toBe('game-rpg')
+    expect(listed.result.data.projects.map((p: { id: string }) => p.id)).toEqual(['default', 'game-rpg'])
+
+    const renamed = await send('rename_project', { project: 'game-rpg', name: '星穹新名' })
+    expect(renamed.error).toBeUndefined()
+    expect(state.projects.find((p) => p.id === 'game-rpg')?.name).toBe('星穹新名')
+
+    const switched = await send('use_project', { project: 'default' })
+    expect(switched.result.data.active_project_id).toBe('default')
+
+    const deletedDefault = await send('delete_project', { project: 'default' })
+    expect(deletedDefault.error).toContain('默认项目不能删除')
+
+    const deleted = await send('delete_project', { project: 'game-rpg', delete_tasks: true })
+    expect(deleted.error).toBeUndefined()
+    expect(mocks.deleteProject).toHaveBeenCalledWith('game-rpg', true, { silent: true })
+  })
+
+  it('生图时按指定项目和收藏夹归类，不存在的收藏夹自动创建', async () => {
+    state.projects = [createDefaultProject(1), { id: 'game-rpg', name: '星穹 RPG', createdAt: 2, updatedAt: 2 }]
+    await send('generate_image', { prompt: '主角立绘', project: '星穹 RPG', collections: ['角色立绘'] })
+    expect(mocks.createFavoriteCollection).toHaveBeenCalledWith('角色立绘', 'game-rpg', { silent: true })
+    const createdCol = state.favoriteCollections.find((c) => c.name === '角色立绘' && c.projectId === 'game-rpg')
+    expect(createdCol).toBeTruthy()
+    expect(mocks.submitTask).toHaveBeenCalledWith({
+      input: {
+        prompts: ['主角立绘'],
+        inputImages: [],
+        projectId: 'game-rpg',
+        collectionIds: [createdCol!.id],
+      },
+    })
+  })
+
+  it('历史记录支持按项目、收藏夹和跨项目筛选', async () => {
+    state.projects = [createDefaultProject(1), { id: 'game-rpg', name: '星穹 RPG', createdAt: 2, updatedAt: 2 }]
+    const colHero: FavoriteCollection = { id: 'col-hero', name: '角色立绘', projectId: 'game-rpg', createdAt: 2, updatedAt: 2 }
+    state.favoriteCollections = [createDefaultFavoriteCollection(1), colHero]
+    state.tasks = [
+      { id: 't-default', status: 'done', createdAt: 1, finishedAt: 2, elapsed: 1, error: null, prompt: '默认任务', params: { ...DEFAULT_PARAMS }, inputImageIds: [], outputImages: [] },
+      { id: 't-rpg', projectId: 'game-rpg', isFavorite: true, favoriteCollectionIds: ['col-hero'], status: 'done', createdAt: 2, finishedAt: 3, elapsed: 1, error: null, prompt: '角色任务', params: { ...DEFAULT_PARAMS }, inputImageIds: [], outputImages: [] },
+    ]
+
+    const defaultHistory = await send('list_history', {})
+    expect(defaultHistory.result.data.project_id).toBe('default')
+    expect(defaultHistory.result.data.tasks.map((t: { task_id: string }) => t.task_id)).toEqual(['t-default'])
+
+    const rpgHistory = await send('list_history', { project: 'game-rpg', collections: ['角色立绘'] })
+    expect(rpgHistory.result.data.tasks).toHaveLength(1)
+    expect(rpgHistory.result.data.tasks[0]).toMatchObject({ task_id: 't-rpg', project_id: 'game-rpg', collections: ['角色立绘'] })
+
+    const allHistory = await send('list_history', { all_projects: true })
+    expect(allHistory.result.data.total).toBe(2)
+
+    const collections = await send('list_collections', { project: 'game-rpg' })
+    expect(collections.result.data.collections).toEqual([{ id: 'col-hero', name: '角色立绘', is_default: true, task_count: 1 }])
   })
 })

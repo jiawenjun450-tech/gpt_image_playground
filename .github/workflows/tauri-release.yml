@@ -1,9 +1,10 @@
 name: Build Desktop Client
 
-# 只由推送 v* tag 触发，构建最新及以后的版本；不提供为已有 tag 手动重新构建的入口
+# 推送 v* tag 时自动构建 Windows 安装包并发布到 GitHub Release；也支持在 Actions 手动触发构建安装包产物
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,31 +14,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # job 级 if 不能引用 secrets，先由轻量 job 判断是否配置了签名私钥；未配置时跳过构建，网页版与 Docker 镜像在推送 tag 时直接部署
-  check:
-    runs-on: ubuntu-latest
-    outputs:
-      enabled: ${{ steps.check.outputs.enabled }}
-    steps:
-      - id: check
-        env:
-          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if [[ -z "$SIGNING_KEY" ]]; then
-            echo "TAURI_SIGNING_PRIVATE_KEY is not set. Skipping desktop client build."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-
   windows:
-    needs: check
-    if: ${{ needs.check.outputs.enabled == 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
 
       - name: Check version and extract release notes
+        if: ${{ github.event_name == 'push' }}
         id: meta
         shell: bash
         env:
@@ -53,7 +36,7 @@ jobs:
             echo "::error::src-tauri/Cargo.toml 的版本 $cargo_version 与 package.json 的版本 $version 不一致"
             exit 1
           fi
-          # Release 正文取 RELEASE.md 中对应版本的段落（含标题），与网页版、客户端的更新弹窗显示一致
+          # Release 正文取 RELEASE.md 中对应版本的段落（含标题），与更新弹窗显示一致
           awk -v head="## v$version（" 'index($0, head) == 1 { found = 1; print; next } found && /^## v/ { exit } found { print }' RELEASE.md > release-notes.md
           if [[ ! -s release-notes.md ]]; then
             echo "::error::RELEASE.md 中没有 v$version 的发布记录"
@@ -79,28 +62,39 @@ jobs:
 
       - run: npm ci
 
-      # 构建 NSIS 安装包并用私钥（及其密码，均来自 GitHub Secrets）为更新包签名；安装包、.sig 和 latest.json 上传到 tag 对应的 Release。
-      # package.json 没有 tauri 脚本，需指定 tauriScript，否则 tauri-action 会执行不存在的 npm run tauri
+      - name: Run frontend and Rust tests
+        run: |
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
+
       - uses: tauri-apps/tauri-action@v0
+        if: ${{ github.event_name == 'push' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ steps.meta.outputs.tag }}
           releaseName: ${{ steps.meta.outputs.tag }}
           releaseBody: ${{ steps.meta.outputs.body }}
           releaseDraft: false
           prerelease: false
-          includeUpdaterJson: true
-          updaterJsonPreferNsis: true
+          includeUpdaterJson: false
           tauriScript: npx tauri
 
-      # tauri-action 在 Release 已存在（例如维护者手动创建）时只上传文件，不改标题、正文和草稿状态。
-      # 这里统一改为 RELEASE.md 的正文并设为正式版，客户端的更新地址 releases/latest/download/latest.json 才能指向它
       - name: Sync release notes
+        if: ${{ github.event_name == 'push' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ github.ref_name }}
         run: gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md --draft=false --prerelease=false
+
+      - name: Build Windows installer artifact (manual dispatch)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: npx tauri build --bundles nsis
+
+      - name: Upload Windows installer artifact
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-nsis-installer
+          path: src-tauri/target/release/bundle/nsis/*.exe

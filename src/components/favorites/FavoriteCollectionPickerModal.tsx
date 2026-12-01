@@ -5,11 +5,14 @@ import {
   createFavoriteCollection,
   deleteFavoriteCollection,
   renameFavoriteCollection,
+  reorderFavoriteCollections,
   updateTasksFavoriteCollections,
   useStore,
 } from '../../store'
 import { getTaskFavoriteCollectionIds } from '../../lib/favoriteState'
+import { getItemProjectId } from '../../lib/projectState'
 import { useDialogLayer } from '../../hooks/useDialogLayer'
+import { useProjectDefaultFavoriteCollectionId, useProjectFavoriteCollections } from '../../hooks/usePrivacyMode'
 import { Checkbox } from '../Checkbox'
 import { TooltipButton as FavoriteActionButton } from '../TooltipButton'
 import { CloseIcon, DragHandleIcon, EditIcon, FavoriteIcon, TrashIcon } from '../icons'
@@ -18,10 +21,12 @@ import { getInitialCheckedCollectionIds } from './favoriteUtils'
 export function FavoriteCollectionPickerModal() {
   const taskIds = useStore((s) => s.favoritePickerTaskIds)
   const tasks = useStore((s) => s.tasks)
-  const collections = useStore((s) => s.favoriteCollections)
-  const defaultFavoriteCollectionId = useStore((s) => s.defaultFavoriteCollectionId)
+  const activeProjectId = useStore((s) => s.activeProjectId)
+  const selectedTasks = useMemo(() => tasks.filter((task) => taskIds?.includes(task.id)), [tasks, taskIds])
+  const projectId = selectedTasks[0] ? getItemProjectId(selectedTasks[0]) : activeProjectId
+  const collections = useProjectFavoriteCollections(projectId)
+  const defaultFavoriteCollectionId = useProjectDefaultFavoriteCollectionId(projectId)
   const setDefaultFavoriteCollectionId = useStore((s) => s.setDefaultFavoriteCollectionId)
-  const setFavoriteCollections = useStore((s) => s.setFavoriteCollections)
   const setConfirmDialog = useStore((s) => s.setConfirmDialog)
   const closePicker = useStore((s) => s.closeFavoritePicker)
   const [checkedIds, setCheckedIds] = useState<string[]>([])
@@ -45,7 +50,6 @@ export function FavoriteCollectionPickerModal() {
   } | null>(null)
   const touchDragRef = useRef<{ id: string, startX: number, startY: number, moved: boolean } | null>(null)
 
-  const selectedTasks = useMemo(() => tasks.filter((task) => taskIds?.includes(task.id)), [tasks, taskIds])
   const selectableCollections = collections
 
   useEffect(() => {
@@ -86,7 +90,7 @@ export function FavoriteCollectionPickerModal() {
   }
 
   const handleCreate = () => {
-    const collection = createFavoriteCollection(draft)
+    const collection = createFavoriteCollection(draft, projectId)
     if (!collection) return
     setCheckedIds((current) => Array.from(new Set([...current, collection.id])))
     setDraft('')
@@ -215,7 +219,7 @@ export function FavoriteCollectionPickerModal() {
         if (sourceIndex < targetIndex) newTargetIndex--
 
         newCollections.splice(newTargetIndex, 0, removed)
-        setFavoriteCollections(newCollections)
+        reorderFavoriteCollections(projectId, newCollections)
       }
     }
     handleDragEnd()
@@ -239,7 +243,7 @@ export function FavoriteCollectionPickerModal() {
     if (sourceIndex < targetIndex) newTargetIndex--
 
     newCollections.splice(newTargetIndex, 0, removed)
-    setFavoriteCollections(newCollections)
+    reorderFavoriteCollections(projectId, newCollections)
     handleDragEnd()
   }
 
@@ -272,7 +276,7 @@ export function FavoriteCollectionPickerModal() {
     e.preventDefault()
     e.stopPropagation()
     if (collections.length <= 1) return
-    const collectionTasks = tasks.filter(t => getTaskFavoriteCollectionIds(t, defaultFavoriteCollectionId).includes(collection.id))
+    const collectionTasks = tasks.filter((t) => getItemProjectId(t) === projectId && getTaskFavoriteCollectionIds(t, defaultFavoriteCollectionId).includes(collection.id))
     const imageCount = new Set(collectionTasks.flatMap((task) => task.outputImages || [])).size
     setConfirmDialog({
       title: '删除收藏夹',
@@ -293,18 +297,18 @@ export function FavoriteCollectionPickerModal() {
     e.preventDefault()
     e.stopPropagation()
     if (collection.id === defaultFavoriteCollectionId) {
-      setDefaultFavoriteCollectionId(null)
+      setDefaultFavoriteCollectionId(null, projectId)
       return
     }
     const current = collections.find((item) => item.id === defaultFavoriteCollectionId)
     if (!current) {
-      setDefaultFavoriteCollectionId(collection.id)
+      setDefaultFavoriteCollectionId(collection.id, projectId)
       return
     }
     setConfirmDialog({
       title: '修改默认收藏夹',
       message: `确定要将默认收藏夹从「${current.name}」改为「${collection.name}」吗？`,
-      action: () => setDefaultFavoriteCollectionId(collection.id),
+      action: () => setDefaultFavoriteCollectionId(collection.id, projectId),
     })
   }
 

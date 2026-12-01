@@ -5,7 +5,7 @@ import { getPageScroller, getPageScrollTop } from '../lib/pageScroll'
 import { isTauri } from '../lib/platform'
 import { getIndexesInRect } from '../lib/virtualGrid'
 import { useVirtualGrid } from '../hooks/useVirtualGrid'
-import { useVisibleTasks } from '../hooks/usePrivacyMode'
+import { useProjectDefaultFavoriteCollectionId, useVisibleTasks } from '../hooks/usePrivacyMode'
 import TaskCard from './TaskCard'
 
 export default function TaskGrid() {
@@ -14,7 +14,7 @@ export default function TaskGrid() {
   const filterStatus = useStore((s) => s.filterStatus)
   const filterFavorite = useStore((s) => s.filterFavorite)
   const activeFavoriteCollectionId = useStore((s) => s.activeFavoriteCollectionId)
-  const defaultFavoriteCollectionId = useStore((s) => s.defaultFavoriteCollectionId)
+  const defaultFavoriteCollectionId = useProjectDefaultFavoriteCollectionId()
   const setDetailTaskId = useStore((s) => s.setDetailTaskId)
   const setConfirmDialog = useStore((s) => s.setConfirmDialog)
   const setShowSettings = useStore((s) => s.setShowSettings)

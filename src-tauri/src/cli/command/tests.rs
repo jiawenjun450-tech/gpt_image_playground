@@ -157,3 +157,56 @@ fn ascii_json_escapes_non_ascii() {
     assert!(out.is_ascii());
     assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), value);
 }
+
+#[test]
+fn project_and_collection_commands() {
+    assert_eq!(run_parse(&["project", "list"]).unwrap().tool, "list_projects");
+    let cmd = run_parse(&["project", "create", "星穹", "RPG", "--id", "game-rpg", "--use", "--json"]).unwrap();
+    assert_eq!(cmd.tool, "create_project");
+    assert!(cmd.json);
+    assert_eq!(Value::Object(cmd.arguments), json!({ "id": "game-rpg", "use": true, "name": "星穹 RPG" }));
+
+    let cmd = run_parse(&["project", "use", "game-rpg"]).unwrap();
+    assert_eq!(cmd.tool, "use_project");
+    assert_eq!(cmd.arguments["project"], "game-rpg");
+
+    let cmd = run_parse(&["project", "rename", "game-rpg", "新名称"]).unwrap();
+    assert_eq!(cmd.tool, "rename_project");
+    assert_eq!(cmd.arguments["project"], "game-rpg");
+    assert_eq!(cmd.arguments["name"], "新名称");
+
+    let cmd = run_parse(&["project", "delete", "game-rpg", "--delete-tasks"]).unwrap();
+    assert_eq!(cmd.tool, "delete_project");
+    assert_eq!(cmd.arguments["project"], "game-rpg");
+    assert_eq!(cmd.arguments["delete_tasks"], true);
+
+    let cmd = run_parse(&["collection", "list", "--project", "game-rpg"]).unwrap();
+    assert_eq!(cmd.tool, "list_collections");
+    assert_eq!(cmd.arguments["project"], "game-rpg");
+
+    let cmd = run_parse(&["collection", "create", "角色", "立绘", "--project", "game-rpg"]).unwrap();
+    assert_eq!(cmd.tool, "create_collection");
+    assert_eq!(cmd.arguments["project"], "game-rpg");
+    assert_eq!(cmd.arguments["name"], "角色 立绘");
+
+    assert!(run_parse(&["project", "list", "extra"]).is_err());
+    assert!(run_parse(&["project", "create"]).is_err());
+    assert!(run_parse(&["collection", "create"]).is_err());
+}
+
+#[test]
+fn generate_and_history_accept_project_and_collection() {
+    let cmd = run_parse(&["generate", "主角立绘", "--project", "game-rpg", "--collection", "角色", "--collection", "主角"]).unwrap();
+    assert_eq!(cmd.tool, "generate_image");
+    assert_eq!(cmd.arguments["project"], "game-rpg");
+    assert_eq!(cmd.arguments["collections"], json!(["角色", "主角"]));
+
+    let cmd = run_parse(&["history", "--project", "game-rpg", "--collection", "角色", "--limit", "5"]).unwrap();
+    assert_eq!(cmd.tool, "list_history");
+    assert_eq!(cmd.arguments["project"], "game-rpg");
+    assert_eq!(cmd.arguments["collections"], json!(["角色"]));
+    assert_eq!(cmd.arguments["limit"], 5);
+
+    assert_eq!(run_parse(&["history", "--all-projects"]).unwrap().arguments["all_projects"], true);
+    assert!(run_parse(&["history", "--all-projects", "--project", "game-rpg"]).is_err());
+}

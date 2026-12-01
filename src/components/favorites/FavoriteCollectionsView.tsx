@@ -8,14 +8,15 @@ import {
 import { ALL_FAVORITES_COLLECTION_ID } from '../../lib/favoriteState'
 import { getPageScrollTop } from '../../lib/pageScroll'
 import { useDragSelect } from '../../hooks/useDragSelect'
+import { useProjectDefaultFavoriteCollectionId, useProjectFavoriteCollections, useVisibleTasks } from '../../hooks/usePrivacyMode'
 import { FavoriteIcon } from '../icons'
 import { FavoriteCollectionOverviewCard } from './FavoriteCollectionOverviewCard'
 import { getCollectionTasks, getLatestCoverTask, type CollectionCard } from './favoriteUtils'
 
 export function FavoriteCollectionsView() {
-  const tasks = useStore((s) => s.tasks)
-  const collections = useStore((s) => s.favoriteCollections)
-  const defaultFavoriteCollectionId = useStore((s) => s.defaultFavoriteCollectionId)
+  const tasks = useVisibleTasks()
+  const collections = useProjectFavoriteCollections()
+  const defaultFavoriteCollectionId = useProjectDefaultFavoriteCollectionId()
   const setDefaultFavoriteCollectionId = useStore((s) => s.setDefaultFavoriteCollectionId)
   const searchQuery = useStore((s) => s.searchQuery)
   const setActiveFavoriteCollectionId = useStore((s) => s.setActiveFavoriteCollectionId)

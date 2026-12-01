@@ -56,11 +56,38 @@ JSON 的 `profiles[].models[]` 包含：
 
 这份示例结果中，`value` 表示当前选择了 2K、1 张；`options` 给出了该配置的三个可选档位，`min`、`max` 给出了生成数量范围。
 
+## project
+
+```
+gpt-image-playground project list [--json]
+gpt-image-playground project create <名称> [--id <项目 ID>] [--use] [--json]
+gpt-image-playground project use <项目 ID 或名称> [--json]
+gpt-image-playground project rename <项目 ID 或名称> <新名称> [--json]
+gpt-image-playground project delete <项目 ID 或名称> [--delete-tasks] [--json]
+```
+
+管理多项目素材库。每个项目拥有独立的任务、Agent 对话和收藏夹；内置默认项目 ID 为 `default`，不能删除。
+
+- `list` 列出全部项目的 `id`、`name`、`active`、`task_count`、`collection_count`。
+- `create` 创建新项目并自动初始化该项目的「默认」收藏夹；`--id` 可指定自定义项目 ID（字母、数字、下划线、连字符，最多 64 位），`--use` 创建后立即切为当前项目。
+- `use` 切换界面当前项目。
+- `rename` 修改项目名称。
+- `delete` 删除项目；默认把项目内的任务和对话移回默认项目，加 `--delete-tasks` 同时删除项目内的任务和对话。
+
+## collection
+
+```
+gpt-image-playground collection list [--project <项目>] [--json]
+gpt-image-playground collection create <名称> [--project <项目>] [--json]
+```
+
+查看或新建指定项目（默认当前项目）下的收藏夹。同名收藏夹已存在时 `create` 直接返回已有条目。
+
 ## generate
 
 ```
-gpt-image-playground generate <提示词> [--prompt <提示词>]… [--image <图片>]… [--size <尺寸>]
-                              [--aspect-ratio <比例>] [--resolution <档位>]
+gpt-image-playground generate <提示词> [--prompt <提示词>]… [--image <图片>]… [--project <项目>] [--collection <收藏夹>]…
+                              [--size <尺寸>] [--aspect-ratio <比例>] [--resolution <档位>]
                               [--quality <质量>] [--complexity auto|low|medium|high] [-n <数量>]
                               [--format png|jpeg|webp|svg|gif] [--frames <2-16>] [--frame-duration <20-2000>]
                               [--compression <0-100>] [--moderation auto|low] [--transparent] [--output <目录>] [--json]
@@ -73,6 +100,8 @@ gpt-image-playground generate <提示词> [--prompt <提示词>]… [--image <�
 | `<提示词>` | 可以不加引号直接写多个词 |
 | `--prompt` | 再加一条提示词，可重复；多条按应用的批量方式提交，一条失败不影响其他 |
 | `--image` | 参考图，可重复：本机图片（png、jpg、webp、gif，相对路径按当前目录）或历史记录中的图片 ID；数量上限按当前启用的模型确定，超限时返回错误，不创建任务 |
+| `--project` | 目标项目（项目 ID 或名称），默认归入当前项目；指定的项目必须已存在，不切走界面当前项目 |
+| `--collection` | 归入目标项目的收藏夹（收藏夹名称或 ID），可重复；目标项目下不存在时自动新建 |
 | `--size` | 具体宽高，如 `1536x1024`，或 `auto`；内置 Seedream 尺寸模式还可填写档位。自定义比例与档位模式应使用下方两个参数 |
 | `--aspect-ratio`、`--resolution` | 比例与分辨率档位，如 `16:9`、`2K`，取值以当前模型或自定义服务商的尺寸选项为准；不与 `--size` 同时使用 |
 | `--quality` | 质量档位，取 `parameters.quality.options` 中可用的值 |
@@ -110,10 +139,11 @@ JSON：
 ## history
 
 ```
-gpt-image-playground history [<任务 ID>…] [--limit <数量>] [--offset <数量>] [--json]
+gpt-image-playground history [<任务 ID>…] [--project <项目> | --all-projects] [--collection <收藏夹>]
+                             [--limit <数量>] [--offset <数量>] [--json]
 ```
 
-按时间倒序列出任务：任务 ID、状态、提示词、参数、API 配置、模型、创建时间、参考图与结果的图片 ID、图片路径、失败原因。`--limit` 为 1–50，默认 10；`--offset` 跳过前面的任务，用于翻页。给出任务 ID 时只列出这些任务，不受 `--limit` 限制，找不到的列在 `missing` 中。
+按时间倒序列出任务：任务 ID、所属项目（`project_id`、`project`）、收藏夹名称（`collections`）、状态、提示词、参数、API 配置、模型、创建时间、参考图与结果的图片 ID、图片路径、失败原因。不给任务 ID 时默认列出当前项目的任务，可用 `--project` 指定项目、`--all-projects` 列出全部项目、`--collection` 按收藏夹筛选。`--limit` 为 1–50，默认 10；`--offset` 跳过前面的任务，用于翻页。给出任务 ID 时只列出这些任务，不受 `--limit` 限制，找不到的列在 `missing` 中。
 
 `params` 是请求参数；`outputs` 按结果顺序列出图片和失败记录，`index` 从 1 开始：
 

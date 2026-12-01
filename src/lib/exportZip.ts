@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, type AsyncUnzipOptions, unzip, zip } from 'fflate'
 
-import type { AgentConversation, AppSettings, ExportData, FavoriteCollection, StoredImage, StoredImageThumbnail, TaskRecord } from '../types'
+import type { AgentConversation, AppSettings, ExportData, FavoriteCollection, ProjectItem, StoredImage, StoredImageThumbnail, TaskRecord } from '../types'
 import { bytesToDataUrl, dataUrlToBytes } from './dataUrl'
 import { getNumberedFileNameBase, sanitizeFileNamePart } from './exportFileName'
 
@@ -38,6 +38,8 @@ export interface BuildExportZipParams {
   thumbnailsByImageId: Map<string, StoredImageThumbnail | ExportThumbnailFile>
   favoriteCollections: FavoriteCollection[]
   defaultFavoriteCollectionId: string | null
+  projects?: ProjectItem[]
+  defaultFavoriteCollectionIdByProject?: Record<string, string | null>
   agentConversations: AgentConversation[]
   imageTasks?: TaskRecord[]
   imageSourceUrls?: Record<string, string>
@@ -128,8 +130,10 @@ export async function buildExportZip(params: BuildExportZipParams) {
     if (params.includeManifestData !== false || params.tasks.length) manifest.tasks = params.tasks
     if (params.includeManifestData !== false || params.agentConversations.length) manifest.agentConversations = params.agentConversations
     if (params.includeManifestData !== false) {
+      if (params.projects?.length) manifest.projects = params.projects
       manifest.favoriteCollections = params.favoriteCollections
       manifest.defaultFavoriteCollectionId = params.defaultFavoriteCollectionId
+      if (params.defaultFavoriteCollectionIdByProject) manifest.defaultFavoriteCollectionIdByProject = params.defaultFavoriteCollectionIdByProject
     }
     manifest.imageFiles = imageFiles
     manifest.thumbnailFiles = thumbnailFiles
